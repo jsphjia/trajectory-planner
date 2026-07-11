@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 import torch
 
 from trajectory_planner.data.dataset import Scenario, TrajectoryDataset
+from trajectory_planner.evaluate import MULTIMODAL_MODELS
 from trajectory_planner.train import MODEL_REGISTRY, get_device
 
 
@@ -51,6 +52,57 @@ def plot_scenario(
     plt.close(fig)
 
 
+def plot_multimodal_scenario(
+    scenario: Scenario,
+    trajs: torch.Tensor,
+    probs: torch.Tensor,
+    out_path: Path,
+    title: str | None = None,
+) -> None:
+    """trajs: (K, T, 2), probs: (K,) mode probabilities (sum to 1)."""
+    past = scenario.past.numpy()
+    future = scenario.future.numpy()
+    trajs_np = trajs.numpy()
+    probs_np = probs.numpy()
+
+    fig, ax = plt.subplots(figsize=(6, 6))
+
+    for i in range(scenario.neighbor_past.shape[0]):
+        mask = scenario.neighbor_mask[i].numpy()
+        if mask.any():
+            npy = scenario.neighbor_past[i].numpy()
+            ax.plot(npy[mask, 0], npy[mask, 1], "-", color="gray", alpha=0.3, linewidth=1)
+
+    ax.plot(past[:, 0], past[:, 1], "-o", color="tab:blue", markersize=3, label="past")
+    ax.plot(
+        future[:, 0], future[:, 1], "-o", color="tab:green", markersize=3, label="ground truth"
+    )
+
+    # Draw the most likely mode boldest/labeled; fade the rest by probability.
+    order = probs_np.argsort()[::-1]
+    for rank, k in enumerate(order):
+        alpha = max(0.15, float(probs_np[k] / probs_np.max()))
+        label = f"predicted (mode {k}, p={probs_np[k]:.2f})" if rank == 0 else None
+        ax.plot(
+            trajs_np[k, :, 0],
+            trajs_np[k, :, 1],
+            "-o",
+            color="tab:red",
+            markersize=2,
+            linewidth=2 if rank == 0 else 1,
+            alpha=alpha,
+            label=label,
+        )
+    ax.scatter([0], [0], marker="*", color="black", zorder=5, s=80)
+
+    ax.set_aspect("equal")
+    ax.legend(loc="best", fontsize=8)
+    ax.set_title(title or scenario.scenario_id[:8])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/baseline_gru/model.pt"))
@@ -72,14 +124,18 @@ def main() -> None:
 
     for i in range(min(args.num_scenarios, len(ds))):
         scenario = ds[i]
-        with torch.no_grad():
-            pred = model(
-                scenario.past.unsqueeze(0).to(device),
-                scenario.neighbor_past.unsqueeze(0).to(device),
-                scenario.neighbor_mask.unsqueeze(0).to(device),
-            )[0].cpu()
         out_path = args.out_dir / f"{scenario.scenario_id[:8]}.png"
-        plot_scenario(scenario, pred, out_path)
+        with torch.no_grad():
+            past = scenario.past.unsqueeze(0).to(device)
+            neighbor_past = scenario.neighbor_past.unsqueeze(0).to(device)
+            neighbor_mask = scenario.neighbor_mask.unsqueeze(0).to(device)
+            if name in MULTIMODAL_MODELS:
+                trajs, logits = model(past, neighbor_past, neighbor_mask)
+                probs = torch.softmax(logits[0], dim=-1).cpu()
+                plot_multimodal_scenario(scenario, trajs[0].cpu(), probs, out_path)
+            else:
+                pred = model(past, neighbor_past, neighbor_mask)[0].cpu()
+                plot_scenario(scenario, pred, out_path)
         print(f"saved {out_path}")
 
 

@@ -13,13 +13,30 @@ from torch.utils.data import DataLoader
 
 from trajectory_planner.data.collate import Batch, collate_scenarios
 from trajectory_planner.data.dataset import TrajectoryDataset
+from trajectory_planner.losses import multimodal_loss, single_mode_loss
 from trajectory_planner.models.baseline_gru import GRUEncoderDecoder
+from trajectory_planner.models.multimodal import MultiModalTransformer
 from trajectory_planner.models.transformer import TransformerPredictor
 
 MODEL_REGISTRY = {
     "gru": GRUEncoderDecoder,
     "transformer": TransformerPredictor,
+    "multimodal_transformer": MultiModalTransformer,
 }
+
+LOSS_REGISTRY = {
+    "gru": single_mode_loss,
+    "transformer": single_mode_loss,
+    "multimodal_transformer": multimodal_loss,
+}
+
+
+def build_loss_fn(cfg: dict[str, Any]):
+    name = cfg["model"]["name"]
+    if name == "multimodal_transformer":
+        cls_weight = cfg["train"].get("cls_weight", 1.0)
+        return lambda model, batch: multimodal_loss(model, batch, cls_weight=cls_weight)
+    return LOSS_REGISTRY[name]
 
 
 def get_device() -> torch.device:
@@ -56,18 +73,17 @@ def run_epoch(
     model: torch.nn.Module,
     loader: DataLoader,
     device: torch.device,
+    compute_loss,
     optimizer: torch.optim.Optimizer | None = None,
 ) -> float:
     is_train = optimizer is not None
     model.train(is_train)
-    loss_fn = torch.nn.SmoothL1Loss()
 
     total_loss, n = 0.0, 0
     for batch in loader:
         batch: Batch = batch.to(device)
         with torch.set_grad_enabled(is_train):
-            pred = model(batch.past, batch.neighbor_past, batch.neighbor_mask)
-            loss = loss_fn(pred, batch.future)
+            loss = compute_loss(model, batch)
         if is_train:
             optimizer.zero_grad()
             loss.backward()
@@ -85,10 +101,11 @@ def train(cfg: dict[str, Any]) -> torch.nn.Module:
     model = build_model(cfg).to(device)
     train_loader, val_loader = build_dataloaders(cfg)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg["train"]["lr"])
+    compute_loss = build_loss_fn(cfg)
 
     for epoch in range(cfg["train"]["epochs"]):
-        train_loss = run_epoch(model, train_loader, device, optimizer)
-        val_loss = run_epoch(model, val_loader, device)
+        train_loss = run_epoch(model, train_loader, device, compute_loss, optimizer)
+        val_loss = run_epoch(model, val_loader, device, compute_loss)
         print(
             f"epoch {epoch + 1}/{cfg['train']['epochs']} "
             f"train_loss={train_loss:.4f} val_loss={val_loss:.4f}"

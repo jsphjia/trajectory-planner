@@ -22,3 +22,26 @@ def fde(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """
     dist = torch.linalg.norm(pred[..., -1, :] - target[..., -1, :], dim=-1)  # (...,)
     return dist.mean()
+
+
+def min_ade(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Multi-modal ADE: for each sample, take the candidate mode with the
+    lowest ADE against ground truth, then average over the batch.
+
+    pred: (B, K, T, 2) — K candidate trajectories per sample.
+    target: (B, T, 2).
+    """
+    dist = torch.linalg.norm(pred - target.unsqueeze(1), dim=-1)  # (B, K, T)
+    ade_per_mode = dist.mean(dim=-1)  # (B, K)
+    return ade_per_mode.min(dim=1).values.mean()
+
+
+def min_fde(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Multi-modal FDE: for each sample, take the candidate mode with the
+    lowest FDE against ground truth, then average over the batch.
+
+    pred: (B, K, T, 2) — K candidate trajectories per sample.
+    target: (B, T, 2).
+    """
+    dist = torch.linalg.norm(pred[:, :, -1, :] - target[:, -1:, :], dim=-1)  # (B, K)
+    return dist.min(dim=1).values.mean()

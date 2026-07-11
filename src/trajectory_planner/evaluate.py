@@ -11,8 +11,10 @@ from torch.utils.data import DataLoader
 
 from trajectory_planner.data.collate import Batch, collate_scenarios
 from trajectory_planner.data.dataset import NUM_FUTURE, TrajectoryDataset
-from trajectory_planner.metrics import ade, fde
+from trajectory_planner.metrics import ade, fde, min_ade, min_fde
 from trajectory_planner.train import MODEL_REGISTRY, get_device
+
+MULTIMODAL_MODELS = {"multimodal_transformer"}
 
 
 TIMESTEP_SECONDS = 0.1  # Argoverse 2 is sampled at 10Hz
@@ -45,6 +47,22 @@ def evaluate_model(
     return total_ade / n, total_fde / n
 
 
+@torch.no_grad()
+def evaluate_multimodal_model(
+    model: torch.nn.Module, loader: DataLoader, device: torch.device
+) -> tuple[float, float]:
+    """model(batch) -> (trajs, logits) where trajs: (B, K, future_steps, 2)."""
+    total_min_ade, total_min_fde, n = 0.0, 0.0, 0
+    for batch in loader:
+        batch: Batch = batch.to(device)
+        trajs, _ = model(batch.past, batch.neighbor_past, batch.neighbor_mask)
+        bs = batch.past.shape[0]
+        total_min_ade += min_ade(trajs, batch.future).item() * bs
+        total_min_fde += min_fde(trajs, batch.future).item() * bs
+        n += bs
+    return total_min_ade / n, total_min_fde / n
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/baseline_gru/model.pt"))
@@ -71,10 +89,16 @@ def main() -> None:
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    model_ade, model_fde = evaluate_model(
-        lambda b: model(b.past, b.neighbor_past, b.neighbor_mask), val_loader, device
-    )
-    print(f"{name} model: ADE={model_ade:.3f}  FDE={model_fde:.3f}")
+    if name in MULTIMODAL_MODELS:
+        model_ade, model_fde = evaluate_multimodal_model(model, val_loader, device)
+        print(
+            f"{name} model (K={m.get('num_modes')}): minADE={model_ade:.3f}  minFDE={model_fde:.3f}"
+        )
+    else:
+        model_ade, model_fde = evaluate_model(
+            lambda b: model(b.past, b.neighbor_past, b.neighbor_mask), val_loader, device
+        )
+        print(f"{name} model: ADE={model_ade:.3f}  FDE={model_fde:.3f}")
 
 
 if __name__ == "__main__":

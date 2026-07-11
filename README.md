@@ -12,27 +12,37 @@ Built on [Argoverse 2 Motion Forecasting](https://www.argoverse.org/av2.html).
 - [x] ADE / FDE evaluation
 - [x] Visualization
 - [x] Transformer upgrade
-- [ ] Multi-modal prediction (stretch)
+- [x] Multi-modal prediction (stretch)
 
 ## Results
 
-Both models trained 30 epochs on 1,000 train / evaluated on 200 val scenarios:
+All models trained 30 epochs on 1,000 train / evaluated on 200 val scenarios. The
+multi-modal model predicts K=6 candidate trajectories with probabilities, so it's
+scored with minADE/minFDE (best-of-K) rather than single-path ADE/FDE:
 
 | Model                        | ADE (m) | FDE (m) |
 |-------------------------------|---------|---------|
 | Constant-velocity (sanity baseline) | 4.60 | 11.69 |
 | GRU encoder-decoder           | 4.04    | 9.98    |
 | Transformer (self-attn + neighbor cross-attn) | 4.22 | 10.14 |
+| Multi-modal Transformer (minADE/minFDE, K=6) | 2.49 | 5.50 |
 
-Both learned models comfortably beat the constant-velocity sanity baseline. The
-Transformer doesn't yet beat the simpler GRU here — attention-based models
-typically need more data to show their advantage over RNNs, and this is only
-1,000 training scenarios (vs. ~200k in the full dataset). Worth revisiting once
-trained at full scale.
+All learned models comfortably beat the constant-velocity sanity baseline. The
+single-path Transformer doesn't yet beat the simpler GRU here — attention-based
+models typically need more data to show their advantage over RNNs, and this is
+only 1,000 training scenarios (vs. ~200k in the full dataset). Worth revisiting
+once trained at full scale. The multi-modal model's minADE/minFDE are naturally
+lower since it gets credit for its best of 6 guesses, but the improvement is
+large enough (not just marginal) to suggest it learned genuinely diverse
+candidate trajectories rather than 6 near-duplicates.
 
-Example prediction (blue = past, green = ground truth, red = predicted, gray = neighboring agents):
+Example single-path prediction (blue = past, green = ground truth, red = predicted, gray = neighboring agents):
 
 ![example prediction](assets/example_prediction.png)
+
+Example multi-modal prediction (red = candidate trajectories, faded by probability, boldest = most likely mode):
+
+![example multimodal prediction](assets/example_multimodal_prediction.png)
 
 ## Setup
 
@@ -49,10 +59,15 @@ Requires [uv](https://docs.astral.sh/uv/). Runs on CPU or Apple Silicon (MPS).
 ```bash
 uv run python -m trajectory_planner.train --config configs/baseline_gru.yaml
 uv run python -m trajectory_planner.train --config configs/transformer.yaml
+uv run python -m trajectory_planner.train --config configs/multimodal_transformer.yaml
+
 uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/baseline_gru/model.pt
 uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/transformer/model.pt
+uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/multimodal_transformer/model.pt
+
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/baseline_gru/model.pt
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/transformer/model.pt --out-dir outputs/viz_transformer
+uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_transformer/model.pt --out-dir outputs/viz_multimodal
 ```
 
 ## Project layout
@@ -60,8 +75,9 @@ uv run python -m trajectory_planner.viz --checkpoint checkpoints/transformer/mod
 ```
 src/trajectory_planner/
   data/       # dataset loading + batching (Argoverse 2 scenario parsing)
-  models/     # GRU baseline, Transformer
-  metrics.py  # ADE / FDE
+  models/     # GRU baseline, Transformer, multi-modal Transformer
+  metrics.py  # ADE / FDE / minADE / minFDE
+  losses.py   # single-mode + winner-takes-all multi-modal loss
   viz.py      # predicted vs. ground-truth trajectory plots
   train.py
   evaluate.py
