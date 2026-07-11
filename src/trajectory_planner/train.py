@@ -1,0 +1,110 @@
+"""Training loop for trajectory prediction models. Model/data construction is
+config-driven so the same script works for the GRU baseline and, later, the
+Transformer model — swap `--config`.
+"""
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+import torch
+import yaml
+from torch.utils.data import DataLoader
+
+from trajectory_planner.data.collate import Batch, collate_scenarios
+from trajectory_planner.data.dataset import TrajectoryDataset
+from trajectory_planner.models.baseline_gru import GRUEncoderDecoder
+
+MODEL_REGISTRY = {
+    "gru": GRUEncoderDecoder,
+}
+
+
+def get_device() -> torch.device:
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    return yaml.safe_load(path.read_text())
+
+
+def build_model(cfg: dict[str, Any]) -> torch.nn.Module:
+    m = dict(cfg["model"])
+    name = m.pop("name")
+    return MODEL_REGISTRY[name](**m)
+
+
+def build_dataloaders(cfg: dict[str, Any]) -> tuple[DataLoader, DataLoader]:
+    d = cfg["data"]
+    t = cfg["train"]
+    train_ds = TrajectoryDataset(d["train_dir"], max_neighbors=d.get("max_neighbors", 20))
+    val_ds = TrajectoryDataset(d["val_dir"], max_neighbors=d.get("max_neighbors", 20))
+    train_loader = DataLoader(
+        train_ds, batch_size=t["batch_size"], shuffle=True, collate_fn=collate_scenarios
+    )
+    val_loader = DataLoader(
+        val_ds, batch_size=t["batch_size"], shuffle=False, collate_fn=collate_scenarios
+    )
+    return train_loader, val_loader
+
+
+def run_epoch(
+    model: torch.nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    optimizer: torch.optim.Optimizer | None = None,
+) -> float:
+    is_train = optimizer is not None
+    model.train(is_train)
+    loss_fn = torch.nn.SmoothL1Loss()
+
+    total_loss, n = 0.0, 0
+    for batch in loader:
+        batch: Batch = batch.to(device)
+        with torch.set_grad_enabled(is_train):
+            pred = model(batch.past)
+            loss = loss_fn(pred, batch.future)
+        if is_train:
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        bs = batch.past.shape[0]
+        total_loss += loss.item() * bs
+        n += bs
+    return total_loss / n
+
+
+def train(cfg: dict[str, Any]) -> torch.nn.Module:
+    torch.manual_seed(cfg["train"]["seed"])
+    device = get_device()
+
+    model = build_model(cfg).to(device)
+    train_loader, val_loader = build_dataloaders(cfg)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg["train"]["lr"])
+
+    for epoch in range(cfg["train"]["epochs"]):
+        train_loss = run_epoch(model, train_loader, device, optimizer)
+        val_loss = run_epoch(model, val_loader, device)
+        print(
+            f"epoch {epoch + 1}/{cfg['train']['epochs']} "
+            f"train_loss={train_loss:.4f} val_loss={val_loss:.4f}"
+        )
+
+    ckpt_dir = Path(cfg["train"]["checkpoint_dir"])
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    torch.save({"model_state": model.state_dict(), "config": cfg}, ckpt_dir / "model.pt")
+    print(f"saved checkpoint to {ckpt_dir / 'model.pt'}")
+    return model
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, default=Path("configs/baseline_gru.yaml"))
+    args = parser.parse_args()
+    train(load_config(args.config))
+
+
+if __name__ == "__main__":
+    main()

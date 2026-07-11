@@ -1,0 +1,27 @@
+[project]
+name = "trajectory-planner"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "jsphjia", email = "joseph.jia23@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "av2>=0.3.6",
+    "matplotlib>=3.11.0",
+    "numpy>=2.4.6",
+    "pandas>=3.0.3",
+    "pyyaml>=6.0.3",
+    "torch>=2.13.0",
+    "tqdm>=4.68.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.3,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]

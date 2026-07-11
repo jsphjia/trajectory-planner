@@ -1,0 +1,55 @@
+import math
+from pathlib import Path
+
+import pytest
+import torch
+from torch.utils.data import DataLoader
+
+from trajectory_planner.data.collate import collate_scenarios
+from trajectory_planner.data.dataset import NUM_FUTURE, NUM_OBS, TrajectoryDataset
+
+DATA_DIR = Path(__file__).parent.parent / "data" / "train"
+
+pytestmark = pytest.mark.skipif(
+    not DATA_DIR.exists(), reason="requires downloaded scenarios in data/train"
+)
+
+
+def test_loads_scenario_with_expected_shapes():
+    ds = TrajectoryDataset(DATA_DIR)
+    assert len(ds) > 0
+
+    sample = ds[0]
+    assert sample.past.shape == (NUM_OBS, 5)
+    assert sample.future.shape == (NUM_FUTURE, 2)
+    assert sample.neighbor_past.shape[1:] == (NUM_OBS, 5)
+    assert sample.neighbor_mask.shape == sample.neighbor_past.shape[:2]
+    assert not torch.isnan(sample.past).any()
+    assert not torch.isnan(sample.future).any()
+
+
+def test_focal_agent_starts_near_origin_at_last_observed_step():
+    ds = TrajectoryDataset(DATA_DIR)
+    sample = ds[0]
+    # Last observed position should be (0, 0) in the local frame by construction.
+    assert torch.allclose(sample.past[-1, :2], torch.zeros(2), atol=1e-3)
+    # Last observed heading should be ~0 in the local frame.
+    assert math.isclose(sample.past[-1, 4].item(), 0.0, abs_tol=1e-3)
+
+
+def test_collate_pads_variable_neighbor_counts():
+    ds = TrajectoryDataset(DATA_DIR)
+    samples = [ds[i] for i in range(min(3, len(ds)))]
+    batch = collate_scenarios(samples)
+
+    max_n = max(s.neighbor_past.shape[0] for s in samples)
+    assert batch.neighbor_past.shape == (len(samples), max_n, NUM_OBS, 5)
+    assert batch.past.shape == (len(samples), NUM_OBS, 5)
+    assert batch.future.shape == (len(samples), NUM_FUTURE, 2)
+
+
+def test_dataloader_batches_end_to_end():
+    ds = TrajectoryDataset(DATA_DIR)
+    loader = DataLoader(ds, batch_size=2, collate_fn=collate_scenarios)
+    batch = next(iter(loader))
+    assert batch.past.shape[0] == 2

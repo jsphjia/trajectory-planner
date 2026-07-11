@@ -1,0 +1,79 @@
+"""Evaluate a trained model on a val split, reporting ADE/FDE. Also reports a
+constant-velocity extrapolation baseline as a sanity check — any trained
+model should comfortably beat it.
+"""
+
+import argparse
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+
+from trajectory_planner.data.collate import Batch, collate_scenarios
+from trajectory_planner.data.dataset import NUM_FUTURE, TrajectoryDataset
+from trajectory_planner.metrics import ade, fde
+from trajectory_planner.train import MODEL_REGISTRY, get_device
+
+
+TIMESTEP_SECONDS = 0.1  # Argoverse 2 is sampled at 10Hz
+
+
+def constant_velocity_predict(past: torch.Tensor, future_steps: int = NUM_FUTURE) -> torch.Tensor:
+    """past: (B, num_obs, 5) with [x, y, vx, vy, heading] -> (B, future_steps, 2)
+    extrapolated at the last observed position/velocity. Velocity is in m/s,
+    so elapsed time per future step must be in seconds, not raw step counts.
+    """
+    last_pos = past[:, -1, :2]  # (B, 2)
+    last_vel = past[:, -1, 2:4]  # (B, 2)
+    dt = torch.arange(1, future_steps + 1, device=past.device, dtype=past.dtype) * TIMESTEP_SECONDS
+    return last_pos[:, None, :] + last_vel[:, None, :] * dt[None, :, None]
+
+
+@torch.no_grad()
+def evaluate_model(
+    predict_fn, loader: DataLoader, device: torch.device
+) -> tuple[float, float]:
+    """predict_fn: Batch -> (B, future_steps, 2) predicted future positions."""
+    total_ade, total_fde, n = 0.0, 0.0, 0
+    for batch in loader:
+        batch: Batch = batch.to(device)
+        pred = predict_fn(batch)
+        bs = batch.past.shape[0]
+        total_ade += ade(pred, batch.future).item() * bs
+        total_fde += fde(pred, batch.future).item() * bs
+        n += bs
+    return total_ade / n, total_fde / n
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/baseline_gru/model.pt"))
+    parser.add_argument("--val-dir", type=Path, default=Path("data/val"))
+    parser.add_argument("--batch-size", type=int, default=32)
+    args = parser.parse_args()
+
+    device = get_device()
+    val_ds = TrajectoryDataset(args.val_dir)
+    val_loader = DataLoader(
+        val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate_scenarios
+    )
+
+    cv_ade, cv_fde = evaluate_model(
+        lambda b: constant_velocity_predict(b.past), val_loader, device
+    )
+    print(f"constant-velocity baseline: ADE={cv_ade:.3f}  FDE={cv_fde:.3f}")
+
+    ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    cfg = ckpt["config"]
+    m = dict(cfg["model"])
+    name = m.pop("name")
+    model = MODEL_REGISTRY[name](**m).to(device)
+    model.load_state_dict(ckpt["model_state"])
+    model.eval()
+
+    model_ade, model_fde = evaluate_model(lambda b: model(b.past), val_loader, device)
+    print(f"{name} model: ADE={model_ade:.3f}  FDE={model_fde:.3f}")
+
+
+if __name__ == "__main__":
+    main()
