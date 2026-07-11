@@ -51,6 +51,10 @@ Example multi-modal prediction (red = candidate trajectories, faded by probabili
 
 ![example multimodal prediction](assets/example_multimodal_prediction.png)
 
+Animated version of a single-path prediction (neighbors + agent move through the observed window, then ground truth and prediction play out together so divergence is visible over time):
+
+![example animation](assets/example_animation.gif)
+
 ## Setup
 
 ```bash
@@ -75,6 +79,9 @@ uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/multimodal
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/baseline_gru/model.pt
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/transformer/model.pt --out-dir outputs/viz_transformer
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_transformer/model.pt --out-dir outputs/viz_multimodal
+
+# add --animate to also save a GIF of the scene playing out (past -> predicted vs. ground truth)
+uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_transformer/model.pt --out-dir outputs/viz_multimodal --animate
 ```
 
 ## Project layout
