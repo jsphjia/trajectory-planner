@@ -1,0 +1,19 @@
+model:
+  name: transformer
+  input_dim: 5
+  d_model: 64
+  nhead: 4
+  num_layers: 2
+  max_len: 50
+
+data:
+  train_dir: data/train
+  val_dir: data/val
+  max_neighbors: 20
+
+train:
+  batch_size: 32
+  epochs: 30
+  lr: 0.001
+  seed: 0
+  checkpoint_dir: checkpoints/transformer

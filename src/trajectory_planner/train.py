@@ -14,9 +14,11 @@ from torch.utils.data import DataLoader
 from trajectory_planner.data.collate import Batch, collate_scenarios
 from trajectory_planner.data.dataset import TrajectoryDataset
 from trajectory_planner.models.baseline_gru import GRUEncoderDecoder
+from trajectory_planner.models.transformer import TransformerPredictor
 
 MODEL_REGISTRY = {
     "gru": GRUEncoderDecoder,
+    "transformer": TransformerPredictor,
 }
 
 
@@ -64,7 +66,7 @@ def run_epoch(
     for batch in loader:
         batch: Batch = batch.to(device)
         with torch.set_grad_enabled(is_train):
-            pred = model(batch.past)
+            pred = model(batch.past, batch.neighbor_past, batch.neighbor_mask)
             loss = loss_fn(pred, batch.future)
         if is_train:
             optimizer.zero_grad()

@@ -73,7 +73,11 @@ def main() -> None:
     for i in range(min(args.num_scenarios, len(ds))):
         scenario = ds[i]
         with torch.no_grad():
-            pred = model(scenario.past.unsqueeze(0).to(device))[0].cpu()
+            pred = model(
+                scenario.past.unsqueeze(0).to(device),
+                scenario.neighbor_past.unsqueeze(0).to(device),
+                scenario.neighbor_mask.unsqueeze(0).to(device),
+            )[0].cpu()
         out_path = args.out_dir / f"{scenario.scenario_id[:8]}.png"
         plot_scenario(scenario, pred, out_path)
         print(f"saved {out_path}")

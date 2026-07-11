@@ -71,7 +71,9 @@ def main() -> None:
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
-    model_ade, model_fde = evaluate_model(lambda b: model(b.past), val_loader, device)
+    model_ade, model_fde = evaluate_model(
+        lambda b: model(b.past, b.neighbor_past, b.neighbor_mask), val_loader, device
+    )
     print(f"{name} model: ADE={model_ade:.3f}  FDE={model_fde:.3f}")
 
 

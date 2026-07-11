@@ -31,8 +31,17 @@ class GRUEncoderDecoder(nn.Module):
             nn.Linear(hidden_dim, future_steps * output_dim),
         )
 
-    def forward(self, past: torch.Tensor) -> torch.Tensor:
-        """past: (B, num_obs, input_dim) -> (B, future_steps, output_dim)"""
+    def forward(
+        self,
+        past: torch.Tensor,
+        neighbor_past: torch.Tensor | None = None,
+        neighbor_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """past: (B, num_obs, input_dim) -> (B, future_steps, output_dim).
+
+        neighbor_past/neighbor_mask are accepted (and ignored) so this model
+        shares a call signature with the Transformer model in train/evaluate/viz.
+        """
         _, h_n = self.encoder(past)
         h_last = h_n[-1]  # (B, hidden_dim), final layer's hidden state
         out = self.head(h_last)
