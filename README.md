@@ -13,6 +13,7 @@ Built on [Argoverse 2 Motion Forecasting](https://www.argoverse.org/av2.html).
 - [x] Visualization
 - [x] Transformer upgrade
 - [x] Multi-modal prediction (stretch)
+- [x] Closed-loop multi-agent simulation (stretch)
 
 ## Results
 
@@ -55,6 +56,31 @@ Animated version of a single-path prediction (neighbors + agent move through the
 
 ![example animation](assets/example_animation.gif)
 
+### Closed-loop multi-agent simulation
+
+Everything above is *open-loop*: the model predicts a full future from real
+recorded history, once. `simulate.py` instead runs a *closed-loop* rollout —
+starting from a real scenario's observed window, it predicts one step ahead
+for every simulated vehicle, feeds each prediction back as that vehicle's
+newest position, and repeats. Because each vehicle's neighbor context is
+rebuilt from the *others' simulated* (not ground-truth) positions every step,
+vehicles actually react to each other's simulated moves as the rollout unfolds
+— unlike the rest of the pipeline, which works in one focal agent's ego-centric
+frame, this works in a shared world frame across all simulated vehicles.
+
+The model itself is unchanged (it still predicts a full 6s future in one shot);
+only the first predicted step is kept each iteration, and velocity/heading for
+that new step are derived by finite-differencing consecutive positions, since
+the model doesn't predict those directly. One known artifact: near-stationary
+vehicles can show small heading jitter, since velocity direction is ill-defined
+near zero speed.
+
+![example simulation](assets/example_simulation.gif)
+
+```bash
+uv run python -m trajectory_planner.simulate --checkpoint checkpoints/transformer/model.pt --scenario-idx 0
+```
+
 ## Setup
 
 ```bash
@@ -92,7 +118,8 @@ src/trajectory_planner/
   models/     # GRU baseline, Transformer, multi-modal Transformer
   metrics.py  # ADE / FDE / minADE / minFDE
   losses.py   # single-mode + winner-takes-all multi-modal loss
-  viz.py      # predicted vs. ground-truth trajectory plots
+  viz.py      # predicted vs. ground-truth trajectory plots, incl. animated GIFs
+  simulate.py # closed-loop multi-agent rollout simulation
   train.py
   evaluate.py
 scripts/

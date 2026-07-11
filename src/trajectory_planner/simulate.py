@@ -1,0 +1,284 @@
+"""Closed-loop multi-agent rollout: starting from a real scenario's observed
+window, repeatedly predict one step ahead for every simulated agent, feed
+each prediction back as that agent's newest "observed" position, and repeat.
+Because every agent's neighbor context is rebuilt from the others' *simulated*
+(not ground-truth) positions each step, agents actually react to each other's
+predicted moves as the rollout unfolds.
+
+Unlike the rest of the pipeline -- which works entirely in one focal agent's
+ego-centric local frame -- this module works in a shared WORLD frame across
+all simulated agents, building each agent's local frame fresh at every step
+(same rotation/translation convention as data/dataset.py).
+
+The model itself is unchanged: it still only ever predicts a full future in
+one shot from a fixed-length past window. Only the first predicted step is
+kept each iteration; velocity/heading for that new step are derived by
+finite-differencing consecutive world positions, since the model doesn't
+predict them directly.
+"""
+
+import argparse
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.animation as animation
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
+
+from trajectory_planner.data.dataset import (
+    DYNAMIC_OBJECT_TYPES,
+    NUM_OBS,
+    _rotation_matrix,
+    _wrap_angle,
+)
+from trajectory_planner.train import MODEL_REGISTRY, get_device
+
+TIMESTEP_SECONDS = 0.1  # Argoverse 2 is sampled at 10Hz
+
+
+def load_world_frame_tracks(
+    scenario_dir: Path,
+) -> tuple[str, dict[str, np.ndarray], dict[str, np.ndarray], str]:
+    """Extracts raw WORLD-frame (no transform) tracks for every dynamic agent
+    with a full NUM_OBS-step observed history.
+
+    Returns (focal_id, past_by_agent, future_by_agent, scenario_id):
+      past_by_agent[track_id]: (NUM_OBS, 5) [x, y, vx, vy, heading]
+      future_by_agent[track_id]: (n_future, 2) [x, y] ground truth, for
+        whichever agents happen to have future rows (only the focal agent is
+        guaranteed a full future; others may have none/partial).
+    """
+    parquet_path = next(scenario_dir.glob("scenario_*.parquet"))
+    df = pd.read_parquet(parquet_path)
+    focal_id = df["focal_track_id"].iloc[0]
+
+    past_by_agent: dict[str, np.ndarray] = {}
+    future_by_agent: dict[str, np.ndarray] = {}
+    for track_id, group in df.groupby("track_id"):
+        obj_type = group["object_type"].iloc[0]
+        if obj_type not in DYNAMIC_OBJECT_TYPES and track_id != focal_id:
+            continue
+
+        past_rows = group[group["observed"]].sort_values("timestep")
+        if len(past_rows) != NUM_OBS:
+            continue
+        past_by_agent[track_id] = past_rows[
+            ["position_x", "position_y", "velocity_x", "velocity_y", "heading"]
+        ].to_numpy(dtype=np.float32)
+
+        future_rows = group[~group["observed"]].sort_values("timestep")
+        if len(future_rows) > 0:
+            future_by_agent[track_id] = future_rows[["position_x", "position_y"]].to_numpy(
+                dtype=np.float32
+            )
+
+    return focal_id, past_by_agent, future_by_agent, scenario_dir.name
+
+
+def select_cast(focal_id: str, past_by_agent: dict[str, np.ndarray], num_agents: int = 6) -> list[str]:
+    """Focal agent + the `num_agents - 1` nearest other agents (by last
+    observed distance) that have a full observed history -- the set of
+    vehicles actually simulated and animated together.
+    """
+    if focal_id not in past_by_agent:
+        raise ValueError(f"focal agent {focal_id} lacks a full observed history")
+    focal_pos = past_by_agent[focal_id][-1, :2]
+    others = [tid for tid in past_by_agent if tid != focal_id]
+    others.sort(key=lambda tid: float(np.linalg.norm(past_by_agent[tid][-1, :2] - focal_pos)))
+    return [focal_id] + others[: num_agents - 1]
+
+
+def build_agent_input(
+    agent_id: str,
+    window_by_agent: dict[str, np.ndarray],
+    cast: list[str],
+    max_neighbors: int = 20,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, np.ndarray, float, np.ndarray]:
+    """Builds `agent_id`'s local-frame model input from the current world-frame
+    sliding windows of every agent in `cast`. Returns
+    (past, neighbor_past, neighbor_mask, origin, theta, rot) -- origin/theta/rot
+    are needed to transform the prediction back to world coordinates.
+    """
+    window = window_by_agent[agent_id]
+    origin = window[-1, :2].copy()
+    theta = float(window[-1, 4])
+    rot = _rotation_matrix(theta)
+
+    def to_local(w: np.ndarray) -> np.ndarray:
+        pos_local = (rot @ (w[:, :2] - origin).T).T
+        vel_local = (rot @ w[:, 2:4].T).T
+        heading_local = _wrap_angle(w[:, 4] - theta)
+        return np.concatenate([pos_local, vel_local, heading_local[:, None]], axis=1).astype(
+            np.float32
+        )
+
+    past_local = to_local(window)
+
+    neighbor_ids = [tid for tid in cast if tid != agent_id]
+    neighbor_ids.sort(key=lambda tid: float(np.linalg.norm(window_by_agent[tid][-1, :2] - origin)))
+    neighbor_ids = neighbor_ids[:max_neighbors]
+
+    neighbor_past = np.zeros((len(neighbor_ids), NUM_OBS, 5), dtype=np.float32)
+    for i, tid in enumerate(neighbor_ids):
+        neighbor_past[i] = to_local(window_by_agent[tid])
+    # every cast member always has a full NUM_OBS window (rollout maintains it), so no padding
+    neighbor_mask = np.ones((len(neighbor_ids), NUM_OBS), dtype=bool)
+
+    return (
+        torch.from_numpy(past_local).unsqueeze(0),
+        torch.from_numpy(neighbor_past).unsqueeze(0),
+        torch.from_numpy(neighbor_mask).unsqueeze(0),
+        origin,
+        theta,
+        rot,
+    )
+
+
+@torch.no_grad()
+def rollout(
+    model: torch.nn.Module,
+    device: torch.device,
+    cast: list[str],
+    past_by_agent: dict[str, np.ndarray],
+    num_steps: int = 60,
+    max_neighbors: int = 20,
+) -> dict[str, np.ndarray]:
+    """Runs the closed-loop simulation for `num_steps`, returning each cast
+    agent's full world-frame history: (NUM_OBS + num_steps, 5).
+    """
+    window_by_agent = {tid: past_by_agent[tid].copy() for tid in cast}
+    full_history = {tid: [row.copy() for row in past_by_agent[tid]] for tid in cast}
+
+    for _ in range(num_steps):
+        new_steps = {}
+        for agent_id in cast:
+            past, neighbor_past, neighbor_mask, origin, theta, rot = build_agent_input(
+                agent_id, window_by_agent, cast, max_neighbors
+            )
+            pred = model(past.to(device), neighbor_past.to(device), neighbor_mask.to(device))
+            if isinstance(pred, tuple):  # multi-modal model: (trajs, logits)
+                trajs, logits = pred
+                top = int(logits[0].argmax())
+                next_local = trajs[0, top, 0].cpu().numpy()
+            else:
+                next_local = pred[0, 0].cpu().numpy()
+
+            next_world_pos = rot.T @ next_local + origin  # rot is orthonormal: inverse == transpose
+            last_pos = window_by_agent[agent_id][-1, :2]
+            vel = (next_world_pos - last_pos) / TIMESTEP_SECONDS
+            heading = (
+                float(np.arctan2(vel[1], vel[0]))
+                if np.linalg.norm(vel) > 1e-3
+                else float(window_by_agent[agent_id][-1, 4])
+            )
+            new_steps[agent_id] = np.array(
+                [next_world_pos[0], next_world_pos[1], vel[0], vel[1], heading], dtype=np.float32
+            )
+
+        for agent_id in cast:
+            window_by_agent[agent_id] = np.concatenate(
+                [window_by_agent[agent_id][1:], new_steps[agent_id][None, :]], axis=0
+            )
+            full_history[agent_id].append(new_steps[agent_id])
+
+    return {tid: np.stack(full_history[tid]) for tid in cast}
+
+
+def animate_simulation(
+    world_history: dict[str, np.ndarray],
+    future_by_agent: dict[str, np.ndarray],
+    focal_id: str,
+    out_path: Path,
+    fps: int = 10,
+) -> None:
+    agent_ids = list(world_history.keys())
+    total_frames = next(iter(world_history.values())).shape[0]
+    colors = plt.cm.tab10(np.linspace(0, 1, max(len(agent_ids), 2)))
+
+    all_xy = np.concatenate([arr[:, :2] for arr in world_history.values()], axis=0)
+    xmin, ymin = all_xy.min(axis=0) - 10
+    xmax, ymax = all_xy.max(axis=0) + 10
+
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+    ax.set_aspect("equal")
+    ax.set_title("Closed-loop simulation (solid = simulated, dashed = ground truth)")
+
+    lines, dots, gt_lines = {}, {}, {}
+    for i, tid in enumerate(agent_ids):
+        color = colors[i]
+        label = "focal (simulated)" if tid == focal_id else None
+        (line,) = ax.plot([], [], "-", color=color, linewidth=2, label=label)
+        (dot,) = ax.plot([], [], "o", color=color, markersize=7)
+        lines[tid], dots[tid] = line, dot
+        if tid in future_by_agent:
+            gt_label = "focal (ground truth)" if tid == focal_id else None
+            (gt_line,) = ax.plot([], [], "--", color=color, alpha=0.4, linewidth=1.5, label=gt_label)
+            gt_lines[tid] = gt_line
+
+    ax.legend(loc="best", fontsize=8)
+    num_obs = NUM_OBS
+
+    def update(frame):
+        artists = []
+        for tid in agent_ids:
+            arr = world_history[tid]
+            lines[tid].set_data(arr[: frame + 1, 0], arr[: frame + 1, 1])
+            dots[tid].set_data([arr[frame, 0]], [arr[frame, 1]])
+            artists += [lines[tid], dots[tid]]
+            if frame >= num_obs and tid in gt_lines:
+                k = min(frame - num_obs, len(future_by_agent[tid]) - 1)
+                gt = future_by_agent[tid]
+                gt_lines[tid].set_data(gt[: k + 1, 0], gt[: k + 1, 1])
+                artists.append(gt_lines[tid])
+        return artists
+
+    ani = animation.FuncAnimation(fig, update, frames=total_frames, interval=1000 / fps, blit=True)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ani.save(out_path, writer="pillow", fps=fps)
+    plt.close(fig)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/transformer/model.pt"))
+    parser.add_argument("--val-dir", type=Path, default=Path("data/val"))
+    parser.add_argument("--scenario-idx", type=int, default=0)
+    parser.add_argument("--num-agents", type=int, default=6)
+    parser.add_argument("--num-steps", type=int, default=60)
+    parser.add_argument("--max-neighbors", type=int, default=20)
+    parser.add_argument("--fps", type=int, default=10)
+    parser.add_argument("--out-path", type=Path, default=Path("outputs/simulation.gif"))
+    args = parser.parse_args()
+
+    device = get_device()
+    scenario_dirs = sorted(p for p in args.val_dir.iterdir() if p.is_dir())
+    scenario_dir = scenario_dirs[args.scenario_idx]
+
+    focal_id, past_by_agent, future_by_agent, scenario_id = load_world_frame_tracks(scenario_dir)
+    cast = select_cast(focal_id, past_by_agent, num_agents=args.num_agents)
+    print(f"scenario {scenario_id}: simulating {len(cast)} agents ({cast})")
+
+    ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
+    cfg = ckpt["config"]
+    m = dict(cfg["model"])
+    name = m.pop("name")
+    model = MODEL_REGISTRY[name](**m).to(device)
+    model.load_state_dict(ckpt["model_state"])
+    model.eval()
+
+    world_history = rollout(
+        model, device, cast, past_by_agent, num_steps=args.num_steps, max_neighbors=args.max_neighbors
+    )
+    gt_for_cast = {tid: future_by_agent[tid] for tid in cast if tid in future_by_agent}
+    animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps)
+    print(f"saved {args.out_path}")
+
+
+if __name__ == "__main__":
+    main()
