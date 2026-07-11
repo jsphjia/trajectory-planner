@@ -75,6 +75,8 @@ def run_epoch(
     device: torch.device,
     compute_loss,
     optimizer: torch.optim.Optimizer | None = None,
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
+    grad_clip: float | None = None,
 ) -> float:
     is_train = optimizer is not None
     model.train(is_train)
@@ -87,7 +89,11 @@ def run_epoch(
         if is_train:
             optimizer.zero_grad()
             loss.backward()
+            if grad_clip is not None:
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
         bs = batch.past.shape[0]
         total_loss += loss.item() * bs
         n += bs
@@ -97,19 +103,27 @@ def run_epoch(
 def train(cfg: dict[str, Any]) -> torch.nn.Module:
     torch.manual_seed(cfg["train"]["seed"])
     device = get_device()
+    t = cfg["train"]
 
     model = build_model(cfg).to(device)
     train_loader, val_loader = build_dataloaders(cfg)
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg["train"]["lr"])
+    optimizer = torch.optim.Adam(model.parameters(), lr=t["lr"])
     compute_loss = build_loss_fn(cfg)
+    grad_clip = t.get("grad_clip")
 
-    for epoch in range(cfg["train"]["epochs"]):
-        train_loss = run_epoch(model, train_loader, device, compute_loss, optimizer)
-        val_loss = run_epoch(model, val_loader, device, compute_loss)
-        print(
-            f"epoch {epoch + 1}/{cfg['train']['epochs']} "
-            f"train_loss={train_loss:.4f} val_loss={val_loss:.4f}"
+    scheduler = None
+    if t.get("lr_schedule") == "one_cycle":
+        total_steps = t["epochs"] * len(train_loader)
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, max_lr=t["lr"], total_steps=total_steps, pct_start=0.1
         )
+
+    for epoch in range(t["epochs"]):
+        train_loss = run_epoch(
+            model, train_loader, device, compute_loss, optimizer, scheduler, grad_clip
+        )
+        val_loss = run_epoch(model, val_loader, device, compute_loss)
+        print(f"epoch {epoch + 1}/{t['epochs']} train_loss={train_loss:.4f} val_loss={val_loss:.4f}")
 
     ckpt_dir = Path(cfg["train"]["checkpoint_dir"])
     ckpt_dir.mkdir(parents=True, exist_ok=True)

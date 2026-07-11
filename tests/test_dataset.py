@@ -53,3 +53,19 @@ def test_dataloader_batches_end_to_end():
     loader = DataLoader(ds, batch_size=2, collate_fn=collate_scenarios)
     batch = next(iter(loader))
     assert batch.past.shape[0] == 2
+
+
+def test_cache_returns_identical_scenario_without_reparsing():
+    ds = TrajectoryDataset(DATA_DIR, cache=True)
+    first = ds[0]
+    assert 0 in ds._cache
+    second = ds[0]
+    assert torch.equal(first.past, second.past)
+    assert torch.equal(first.future, second.future)
+
+
+def test_cache_disabled_still_returns_correct_data():
+    ds = TrajectoryDataset(DATA_DIR, cache=False)
+    sample = ds[0]
+    assert ds._cache == {}
+    assert sample.past.shape == (NUM_OBS, 5)

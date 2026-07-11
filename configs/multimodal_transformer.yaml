@@ -5,7 +5,7 @@ model:
   nhead: 4
   num_layers: 2
   max_len: 50
-  num_modes: 6
+  num_modes: 15
 
 data:
   train_dir: data/train
@@ -14,8 +14,10 @@ data:
 
 train:
   batch_size: 32
-  epochs: 30
+  epochs: 150
   lr: 0.001
   seed: 0
-  cls_weight: 1.0
+  cls_weight: 2.0
+  lr_schedule: one_cycle
+  grad_clip: 1.0
   checkpoint_dir: checkpoints/multimodal_transformer
