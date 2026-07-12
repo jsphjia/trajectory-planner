@@ -37,7 +37,10 @@ def build_loss_fn(cfg: dict[str, Any]):
     name = cfg["model"]["name"]
     if name == "multimodal_transformer":
         cls_weight = cfg["train"].get("cls_weight", 1.0)
-        return lambda model, batch: multimodal_loss(model, batch, cls_weight=cls_weight)
+        plausibility_weight = cfg["train"].get("plausibility_weight", 0.0)
+        return lambda model, batch: multimodal_loss(
+            model, batch, cls_weight=cls_weight, plausibility_weight=plausibility_weight
+        )
     return LOSS_REGISTRY[name]
 
 

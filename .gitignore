@@ -9,6 +9,7 @@ __pycache__/
 # Data & artifacts (large, downloaded/generated, not checked in)
 /data/
 /data_big/
+/data_xl/
 /checkpoints/
 /outputs/
 
