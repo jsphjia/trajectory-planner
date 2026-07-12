@@ -130,6 +130,34 @@ Caveat: this model is trained/evaluated on the same 1,000/200-scenario slice
 as everything else here, and hasn't been tested on scenario types outside
 that sample (dense intersections, highway merges, etc.).
 
+### Interactive viewer (longer rollouts, pan/zoom)
+
+The GIF above is fixed at render time: a single camera frame sized to fit the
+whole clip. That stops working past a few seconds -- in this scenario,
+vehicles travel 100-290m over a 60s rollout, but the scenario's own map data
+only spans ~240m x 120m (Argoverse's per-scenario map is scoped to the
+original 11s window, not a minute of driving). Fit the frame to the full
+trip and vehicles shrink to unreadable dots; fit it to the map and vehicles
+run off-screen. A static image can't do both.
+
+`simulate.py --export-json` dumps a rollout (frame-by-frame position/heading
+per vehicle, ground truth, map polylines) as JSON, and
+`scripts/build_simulation_viewer.py` turns that into a single self-contained
+HTML page with a canvas-based viewer: play/pause, a scrub slider, mouse-drag
+pan, scroll-to-zoom, and a "follow focal vehicle" toggle (on by default) that
+recenters the camera each frame so vehicles stay a legible size regardless of
+how far they've traveled. Beyond the mapped area the background is simply
+blank -- there's no road data to show there, so nothing is fabricated.
+
+```bash
+uv run python -m trajectory_planner.simulate --checkpoint checkpoints/dynamics/model.pt --scenario-idx 0 --num-steps 600 --export-json outputs/sim_60s.json
+uv run python scripts/build_simulation_viewer.py outputs/sim_60s.json outputs/sim_60s.html
+```
+
+Ground truth is still only available for the first ~6s of rollout regardless
+of how long the simulation runs -- that's Argoverse's own recording limit
+(5s history + 6s future per scenario), not something the viewer can extend.
+
 ## Scaling up: 5,000/1,000 scenarios
 
 Argoverse 2 can't give longer *scenarios* (every one is a fixed 5s history +
@@ -218,6 +246,7 @@ src/trajectory_planner/
   train_dynamics.py  # unrolled multi-step training for DynamicsModel
   evaluate.py
 scripts/
-  download_data.py  # fetches a subset of Argoverse 2 Motion Forecasting
+  download_data.py           # fetches a subset of Argoverse 2 Motion Forecasting
+  build_simulation_viewer.py # turns a simulate.py --export-json dump into an interactive HTML viewer
 configs/      # training configs per model
 ```

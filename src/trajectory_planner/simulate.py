@@ -317,6 +317,52 @@ def animate_simulation(
     plt.close(fig)
 
 
+def export_simulation_json(
+    world_history: dict[str, np.ndarray],
+    future_by_agent: dict[str, np.ndarray],
+    focal_id: str,
+    map_data: dict[str, list[np.ndarray]] | None,
+    scenario_id: str,
+    out_path: Path,
+    dt: float = TIMESTEP_SECONDS,
+    num_obs: int = NUM_OBS,
+) -> None:
+    """Serializes a rollout to JSON for the interactive viewer
+    (scripts/build_simulation_viewer.py) -- frame-by-frame [x, y, heading]
+    per agent, ground truth where available, and the map background, all in
+    the same shared world frame so nothing needs transforming client-side.
+    """
+    data = {
+        "meta": {
+            "scenario_id": scenario_id,
+            "focal_id": focal_id,
+            "num_obs": num_obs,
+            "dt": dt,
+        },
+        "agents": {
+            tid: {
+                "frames": arr[:, [0, 1, 4]].round(3).tolist(),  # x, y, heading
+                "is_focal": tid == focal_id,
+            }
+            for tid, arr in world_history.items()
+        },
+        "ground_truth": {
+            tid: gt.round(3).tolist() for tid, gt in future_by_agent.items() if tid in world_history
+        },
+        "map": {
+            "drivable_areas": [a.round(3).tolist() for a in map_data["drivable_areas"]]
+            if map_data
+            else [],
+            "lane_centerlines": [c.round(3).tolist() for c in map_data["lane_centerlines"]]
+            if map_data
+            else [],
+        },
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w") as f:
+        json.dump(data, f)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/transformer/model.pt"))
@@ -326,9 +372,13 @@ def main() -> None:
     parser.add_argument("--num-steps", type=int, default=60)
     parser.add_argument("--max-neighbors", type=int, default=20)
     parser.add_argument("--fps", type=int, default=10)
-    parser.add_argument("--out-path", type=Path, default=Path("outputs/simulation.gif"))
+    parser.add_argument("--out-path", type=Path, default=None, help="GIF output path")
+    parser.add_argument("--export-json", type=Path, default=None, help="JSON export path for the interactive viewer")
     parser.add_argument("--no-map", action="store_true", help="skip rendering the road/lane background")
     args = parser.parse_args()
+
+    if args.out_path is None and args.export_json is None:
+        args.out_path = Path("outputs/simulation.gif")
 
     device = get_device()
     scenario_dirs = sorted(p for p in args.val_dir.iterdir() if p.is_dir())
@@ -351,8 +401,14 @@ def main() -> None:
     )
     gt_for_cast = {tid: future_by_agent[tid] for tid in cast if tid in future_by_agent}
     map_data = None if args.no_map else load_map(scenario_dir)
-    animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps, map_data=map_data)
-    print(f"saved {args.out_path}")
+
+    if args.out_path is not None:
+        animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps, map_data=map_data)
+        print(f"saved {args.out_path}")
+
+    if args.export_json is not None:
+        export_simulation_json(world_history, gt_for_cast, focal_id, map_data, scenario_id, args.export_json)
+        print(f"saved {args.export_json}")
 
 
 if __name__ == "__main__":

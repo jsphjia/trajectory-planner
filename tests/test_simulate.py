@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -5,7 +6,14 @@ import pytest
 import torch
 
 from trajectory_planner.data.dataset import NUM_OBS
-from trajectory_planner.simulate import build_agent_input, load_map, rollout, select_cast, vehicle_corners
+from trajectory_planner.simulate import (
+    build_agent_input,
+    export_simulation_json,
+    load_map,
+    rollout,
+    select_cast,
+    vehicle_corners,
+)
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "val"
 
@@ -120,3 +128,63 @@ def test_load_map_returns_nonempty_polylines_for_real_scenario():
     assert all(cl.shape[1] == 2 for cl in map_data["lane_centerlines"])
     assert len(map_data["drivable_areas"]) > 0
     assert all(area.shape[1] == 2 for area in map_data["drivable_areas"])
+
+
+def _make_world_history_and_gt():
+    world_history = {
+        "focal": _straight_line_track((0, 0), (1, 0), 0.0, num_steps=NUM_OBS + 5),
+        "other": _straight_line_track((5, 5), (0, 1), np.pi / 2, num_steps=NUM_OBS + 5),
+    }
+    future_by_agent = {
+        "focal": np.array([[1.0, 0.0], [2.0, 0.0]], dtype=np.float32),
+        "unrelated_agent_not_in_cast": np.array([[9.0, 9.0]], dtype=np.float32),
+    }
+    return world_history, future_by_agent
+
+
+def test_export_simulation_json_writes_valid_json_with_expected_structure(tmp_path):
+    world_history, future_by_agent = _make_world_history_and_gt()
+    map_data = {
+        "drivable_areas": [np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], dtype=np.float32)],
+        "lane_centerlines": [np.array([[0.0, 0.0], [1.0, 1.0]], dtype=np.float32)],
+    }
+    out_path = tmp_path / "sim.json"
+
+    export_simulation_json(
+        world_history, future_by_agent, focal_id="focal", map_data=map_data,
+        scenario_id="test-scenario", out_path=out_path,
+    )
+
+    with open(out_path) as f:
+        data = json.load(f)  # raises if not valid JSON
+
+    assert data["meta"]["scenario_id"] == "test-scenario"
+    assert data["meta"]["focal_id"] == "focal"
+    assert set(data["agents"].keys()) == {"focal", "other"}
+    assert data["agents"]["focal"]["is_focal"] is True
+    assert data["agents"]["other"]["is_focal"] is False
+    assert len(data["agents"]["focal"]["frames"]) == NUM_OBS + 5
+    assert len(data["agents"]["focal"]["frames"][0]) == 3  # x, y, heading
+
+    # only agents present in world_history (the simulated cast) should appear,
+    # even though future_by_agent has an entry for an agent outside the cast
+    assert set(data["ground_truth"].keys()) == {"focal"}
+    assert data["ground_truth"]["focal"] == [[1.0, 0.0], [2.0, 0.0]]
+
+    assert len(data["map"]["drivable_areas"]) == 1
+    assert len(data["map"]["lane_centerlines"]) == 1
+
+
+def test_export_simulation_json_handles_missing_map(tmp_path):
+    world_history, future_by_agent = _make_world_history_and_gt()
+    out_path = tmp_path / "sim_no_map.json"
+
+    export_simulation_json(
+        world_history, future_by_agent, focal_id="focal", map_data=None,
+        scenario_id="test-scenario", out_path=out_path,
+    )
+
+    with open(out_path) as f:
+        data = json.load(f)
+    assert data["map"]["drivable_areas"] == []
+    assert data["map"]["lane_centerlines"] == []
