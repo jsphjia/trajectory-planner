@@ -10,11 +10,16 @@ ego-centric local frame -- this module works in a shared WORLD frame across
 all simulated agents, building each agent's local frame fresh at every step
 (same rotation/translation convention as data/dataset.py).
 
-The model itself is unchanged: it still only ever predicts a full future in
-one shot from a fixed-length past window. Only the first predicted step is
-kept each iteration; velocity/heading for that new step are derived by
-finite-differencing consecutive world positions, since the model doesn't
-predict them directly.
+Two kinds of models can drive the rollout:
+  - The one-shot forecasting models (GRU/Transformer/MultiModalTransformer):
+    unchanged, still predict a full future in one shot. Only the first
+    predicted step is kept each iteration, and velocity/heading for that new
+    step are derived by finite-differencing consecutive world positions,
+    since these models don't predict them directly -- a known source of
+    instability over long rollouts (see README).
+  - DynamicsModel: a single-step predictor trained specifically for this
+    rollout (see train_dynamics.py), which predicts position, velocity, and
+    heading directly for the next step. No finite-differencing needed.
 """
 
 import argparse
@@ -35,6 +40,7 @@ from trajectory_planner.data.dataset import (
     _rotation_matrix,
     _wrap_angle,
 )
+from trajectory_planner.models.dynamics import DynamicsModel, decode_heading
 from trajectory_planner.train import MODEL_REGISTRY, get_device
 
 TIMESTEP_SECONDS = 0.1  # Argoverse 2 is sampled at 10Hz
@@ -160,21 +166,35 @@ def rollout(
                 agent_id, window_by_agent, cast, max_neighbors
             )
             pred = model(past.to(device), neighbor_past.to(device), neighbor_mask.to(device))
-            if isinstance(pred, tuple):  # multi-modal model: (trajs, logits)
-                trajs, logits = pred
-                top = int(logits[0].argmax())
-                next_local = trajs[0, top, 0].cpu().numpy()
-            else:
-                next_local = pred[0, 0].cpu().numpy()
 
-            next_world_pos = rot.T @ next_local + origin  # rot is orthonormal: inverse == transpose
-            last_pos = window_by_agent[agent_id][-1, :2]
-            vel = (next_world_pos - last_pos) / TIMESTEP_SECONDS
-            heading = (
-                float(np.arctan2(vel[1], vel[0]))
-                if np.linalg.norm(vel) > 1e-3
-                else float(window_by_agent[agent_id][-1, 4])
-            )
+            if isinstance(model, DynamicsModel):
+                # Predicts position, velocity, and heading directly -- no
+                # finite-differencing, so no noise amplification/looping.
+                out = pred[0].cpu().numpy()
+                next_local_pos = out[:2]
+                next_local_vel = out[2:4]
+                heading_local = float(decode_heading(pred[0]).item())
+
+                next_world_pos = rot.T @ next_local_pos + origin
+                vel = rot.T @ next_local_vel  # vector: rotate only, no translation
+                heading = float(_wrap_angle(np.array(heading_local + theta)))
+            else:
+                if isinstance(pred, tuple):  # multi-modal model: (trajs, logits)
+                    trajs, logits = pred
+                    top = int(logits[0].argmax())
+                    next_local = trajs[0, top, 0].cpu().numpy()
+                else:
+                    next_local = pred[0, 0].cpu().numpy()
+
+                next_world_pos = rot.T @ next_local + origin
+                last_pos = window_by_agent[agent_id][-1, :2]
+                vel = (next_world_pos - last_pos) / TIMESTEP_SECONDS
+                heading = (
+                    float(np.arctan2(vel[1], vel[0]))
+                    if np.linalg.norm(vel) > 1e-3
+                    else float(window_by_agent[agent_id][-1, 4])
+                )
+
             new_steps[agent_id] = np.array(
                 [next_world_pos[0], next_world_pos[1], vel[0], vel[1], heading], dtype=np.float32
             )

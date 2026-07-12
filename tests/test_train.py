@@ -16,6 +16,9 @@ def _dummy_loader(num_batches: int = 3, batch_size: int = 4):
             neighbor_mask=torch.zeros(batch_size, 0, NUM_OBS, dtype=torch.bool),
             origin=torch.zeros(batch_size, 2),
             theta=torch.zeros(batch_size),
+            future_full=torch.randn(batch_size, NUM_FUTURE, 5),
+            neighbor_future=torch.zeros(batch_size, 0, NUM_FUTURE, 5),
+            neighbor_future_mask=torch.zeros(batch_size, 0, NUM_FUTURE, dtype=torch.bool),
         )
         for _ in range(num_batches)
     ]

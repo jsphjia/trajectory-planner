@@ -45,6 +45,9 @@ def _dummy_batch(b: int, n: int) -> Batch:
         neighbor_mask=torch.ones(b, n, NUM_OBS, dtype=torch.bool),
         origin=torch.zeros(b, 2),
         theta=torch.zeros(b),
+        future_full=torch.randn(b, NUM_FUTURE, 5),
+        neighbor_future=torch.randn(b, n, NUM_FUTURE, 5),
+        neighbor_future_mask=torch.ones(b, n, NUM_FUTURE, dtype=torch.bool),
     )
 
 

@@ -15,6 +15,7 @@ from trajectory_planner.data.collate import Batch, collate_scenarios
 from trajectory_planner.data.dataset import TrajectoryDataset
 from trajectory_planner.losses import multimodal_loss, single_mode_loss
 from trajectory_planner.models.baseline_gru import GRUEncoderDecoder
+from trajectory_planner.models.dynamics import DynamicsModel
 from trajectory_planner.models.multimodal import MultiModalTransformer
 from trajectory_planner.models.transformer import TransformerPredictor
 
@@ -22,6 +23,7 @@ MODEL_REGISTRY = {
     "gru": GRUEncoderDecoder,
     "transformer": TransformerPredictor,
     "multimodal_transformer": MultiModalTransformer,
+    "dynamics": DynamicsModel,
 }
 
 LOSS_REGISTRY = {

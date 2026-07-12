@@ -14,6 +14,7 @@ Built on [Argoverse 2 Motion Forecasting](https://www.argoverse.org/av2.html).
 - [x] Transformer upgrade
 - [x] Multi-modal prediction (stretch)
 - [x] Closed-loop multi-agent simulation (stretch)
+- [x] Closed-loop stability fix (DynamicsModel + unrolled training)
 
 ## Results
 
@@ -68,18 +69,47 @@ vehicles actually react to each other's simulated moves as the rollout unfolds
 — unlike the rest of the pipeline, which works in one focal agent's ego-centric
 frame, this works in a shared world frame across all simulated vehicles.
 
-The model itself is unchanged (it still predicts a full 6s future in one shot);
-only the first predicted step is kept each iteration, and velocity/heading for
-that new step are derived by finite-differencing consecutive positions, since
-the model doesn't predict those directly. One known artifact: near-stationary
-vehicles can show small heading jitter, since velocity direction is ill-defined
-near zero speed.
+Using the one-shot forecasting models here (only the first predicted step is
+kept each iteration; velocity/heading are derived by finite-differencing
+consecutive positions, since those models don't predict them directly) works
+for short rollouts, but extending to 25 seconds exposed a real failure mode:
+several vehicles spiral into unrealistic full circles by the second half of
+the rollout. Root cause: finite-differenced heading amplifies noise, and that
+heading error rotates the *entire coordinate frame* used for the next
+prediction — a small, consistently-biased rotation applied over and over is
+exactly what produces a circle.
 
 ![example simulation](assets/example_simulation.gif)
 
 ```bash
 uv run python -m trajectory_planner.simulate --checkpoint checkpoints/transformer/model.pt --scenario-idx 0
 ```
+
+### Fixing closed-loop stability: DynamicsModel
+
+`models/dynamics.py` + `train_dynamics.py` address this directly with two
+changes: the model predicts position, velocity, **and** heading each step
+(no finite-differencing), and it's trained by *unrolling 20 steps of its own
+predictions* during training (re-centering the local frame each step exactly
+as the rollout does at inference) rather than only ever seeing clean
+ground-truth windows — so it's exposed to the same compounding-error
+distribution it'll face at rollout time.
+
+Result: the same 6-vehicle, 25-second rollout that spiraled into circles now
+holds smooth, physically plausible paths for the entire clip — no loops, no
+jitter on the previously-unstable near-stationary vehicle. This isn't a
+subtler version of the old failure; qualitatively, it doesn't happen anymore.
+
+![example stable simulation](assets/example_simulation_stable.gif)
+
+```bash
+uv run python -m trajectory_planner.train_dynamics --config configs/dynamics.yaml
+uv run python -m trajectory_planner.simulate --checkpoint checkpoints/dynamics/model.pt --scenario-idx 0 --num-steps 250
+```
+
+Caveat: this model is trained/evaluated on the same 1,000/200-scenario slice
+as everything else here, and hasn't been tested on scenario types outside
+that sample (dense intersections, highway merges, etc.).
 
 ## Setup
 
@@ -115,12 +145,14 @@ uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_tran
 ```
 src/trajectory_planner/
   data/       # dataset loading + batching (Argoverse 2 scenario parsing)
-  models/     # GRU baseline, Transformer, multi-modal Transformer
+  models/     # GRU baseline, Transformer, multi-modal Transformer, DynamicsModel
+  geometry.py # torch-batched rotation/re-centering (used by unrolled training)
   metrics.py  # ADE / FDE / minADE / minFDE
   losses.py   # single-mode + winner-takes-all multi-modal loss
   viz.py      # predicted vs. ground-truth trajectory plots, incl. animated GIFs
   simulate.py # closed-loop multi-agent rollout simulation
   train.py
+  train_dynamics.py  # unrolled multi-step training for DynamicsModel
   evaluate.py
 scripts/
   download_data.py  # fetches a subset of Argoverse 2 Motion Forecasting

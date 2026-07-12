@@ -69,3 +69,38 @@ def test_cache_disabled_still_returns_correct_data():
     sample = ds[0]
     assert ds._cache == {}
     assert sample.past.shape == (NUM_OBS, 5)
+
+
+def test_future_full_matches_future_positions_and_continues_smoothly():
+    ds = TrajectoryDataset(DATA_DIR)
+    sample = ds[0]
+
+    assert sample.future_full.shape == (NUM_FUTURE, 5)
+    assert not torch.isnan(sample.future_full).any()
+    # future_full's x,y columns must match the position-only `future` field exactly.
+    assert torch.equal(sample.future_full[:, :2], sample.future)
+    # The first future step should be a small, physically plausible displacement
+    # from the last observed step (a few meters at most at 10Hz), not a jump.
+    step_dist = torch.linalg.norm(sample.future_full[0, :2] - sample.past[-1, :2])
+    assert step_dist < 10.0
+
+
+def test_neighbor_future_shapes_and_no_nans():
+    ds = TrajectoryDataset(DATA_DIR)
+    sample = ds[0]
+
+    n = sample.neighbor_past.shape[0]
+    assert sample.neighbor_future.shape == (n, NUM_FUTURE, 5)
+    assert sample.neighbor_future_mask.shape == (n, NUM_FUTURE)
+    assert not torch.isnan(sample.neighbor_future).any()
+
+
+def test_collate_pads_future_fields_consistently():
+    ds = TrajectoryDataset(DATA_DIR)
+    samples = [ds[i] for i in range(min(3, len(ds)))]
+    batch = collate_scenarios(samples)
+
+    max_n = max(s.neighbor_past.shape[0] for s in samples)
+    assert batch.future_full.shape == (len(samples), NUM_FUTURE, 5)
+    assert batch.neighbor_future.shape == (len(samples), max_n, NUM_FUTURE, 5)
+    assert batch.neighbor_future_mask.shape == (len(samples), max_n, NUM_FUTURE)
