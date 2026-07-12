@@ -45,3 +45,16 @@ def min_fde(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """
     dist = torch.linalg.norm(pred[:, :, -1, :] - target[:, -1:, :], dim=-1)  # (B, K)
     return dist.min(dim=1).values.mean()
+
+
+def miss_rate(pred: torch.Tensor, target: torch.Tensor, threshold: float = 2.0) -> torch.Tensor:
+    """Fraction of scenes "missed": the best-of-K mode (by FDE) still misses
+    ground truth by more than `threshold` meters. Same 2.0m threshold as the
+    Argoverse leaderboard's official Miss Rate definition.
+
+    pred: (B, K, T, 2) — K candidate trajectories per sample.
+    target: (B, T, 2).
+    """
+    dist = torch.linalg.norm(pred[:, :, -1, :] - target[:, -1:, :], dim=-1)  # (B, K)
+    best_fde = dist.min(dim=1).values  # (B,)
+    return (best_fde > threshold).float().mean()

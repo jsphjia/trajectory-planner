@@ -23,12 +23,22 @@ All models trained on 1,000 train / evaluated on 200 val scenarios. The
 multi-modal model predicts K candidate trajectories with probabilities, so it's
 scored with minADE/minFDE (best-of-K) rather than single-path ADE/FDE:
 
-| Model                        | ADE (m) | FDE (m) |
-|-------------------------------|---------|---------|
-| Constant-velocity (sanity baseline) | 4.60 | 11.69 |
-| GRU encoder-decoder           | 4.04    | 9.98    |
-| Transformer (self-attn + neighbor cross-attn) | 4.22 | 10.14 |
-| Multi-modal Transformer (minADE/minFDE, K=15) | 1.73 | 3.35 |
+| Model                        | ADE (m) | FDE (m) | Miss Rate |
+|-------------------------------|---------|---------|-----------|
+| Constant-velocity (sanity baseline) | 4.60 | 11.69 | — |
+| GRU encoder-decoder           | 4.04    | 9.98    | — |
+| Transformer (self-attn + neighbor cross-attn) | 4.22 | 10.14 | — |
+| Multi-modal Transformer (K=15) | 1.73 | 3.35 | 0.545 |
+| Multi-modal Transformer (top-6 of 15, for K=6 comparability) | 2.14 | 4.57 | 0.570 |
+
+Miss Rate uses Argoverse's standard definition: a scene "misses" if the
+best-of-K mode's FDE exceeds 2.0m. The K=6 row takes the 6 highest-probability
+modes out of the K=15 model rather than a separately-trained K=6 model (worse
+on every metric than the full K=15, as expected — fewer candidates means less
+chance of covering the true future; noted as a caveat, not swapped in as the
+headline number). ~50% Miss Rate is in line with a small-dataset model — the
+published leaderboard's best K=6 entries (trained on the full ~200k scenarios)
+get well under 20%.
 
 All learned models comfortably beat the constant-velocity sanity baseline. The
 single-path Transformer doesn't yet beat the simpler GRU here — attention-based
@@ -53,6 +63,25 @@ Example single-path prediction (blue = past, green = ground truth, red = predict
 Example multi-modal prediction (red = candidate trajectories, faded by probability, boldest = most likely mode):
 
 ![example multimodal prediction](assets/example_multimodal_prediction.png)
+
+### Milestone 1 validation: is this actually multi-modal?
+
+minADE/minFDE alone can't tell you whether the K modes are genuinely diverse
+or have collapsed toward near-duplicate paths that just happened to have one
+land close to ground truth. `scripts/check_mode_diversity.py` checks this
+directly: mean pairwise distance between the K modes' endpoints (near 0m
+would mean collapse), and how concentrated mode usage is across the K
+indices. Result on both dataset sizes: mean pairwise spread of 34-45m (modes
+are genuinely spatially diverse) and the best-matching-ground-truth mode
+index is fairly evenly spread across all 15 (16% max-share on the small
+dataset, uniform would be 6.7%) rather than dominated by 1-2 indices — no
+mode collapse. Visually confirmed too: 20 sample scenes generated via
+`uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_transformer/model.pt --num-scenarios 20`,
+spot-checked by eye (fanning, spatially distinct candidate paths, not
+near-duplicates bunched together).
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the encoder, neighbor
+cross-attention, multi-modal head, and winner-takes-all loss fit together.
 
 Animated version of a single-path prediction (neighbors + agent move through the observed window, then ground truth and prediction play out together so divergence is visible over time):
 
@@ -238,7 +267,7 @@ src/trajectory_planner/
   data/       # dataset loading + batching (Argoverse 2 scenario parsing)
   models/     # GRU baseline, Transformer, multi-modal Transformer, DynamicsModel
   geometry.py # torch-batched rotation/re-centering (used by unrolled training)
-  metrics.py  # ADE / FDE / minADE / minFDE
+  metrics.py  # ADE / FDE / minADE / minFDE / Miss Rate
   losses.py   # single-mode + winner-takes-all multi-modal loss
   viz.py      # predicted vs. ground-truth trajectory plots, incl. animated GIFs
   simulate.py # closed-loop multi-agent rollout simulation
@@ -248,5 +277,6 @@ src/trajectory_planner/
 scripts/
   download_data.py           # fetches a subset of Argoverse 2 Motion Forecasting
   build_simulation_viewer.py # turns a simulate.py --export-json dump into an interactive HTML viewer
+  check_mode_diversity.py    # diagnoses whether a multi-modal model's K modes have collapsed
 configs/      # training configs per model
 ```

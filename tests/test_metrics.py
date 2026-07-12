@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from trajectory_planner.metrics import ade, fde, min_ade, min_fde
+from trajectory_planner.metrics import ade, fde, min_ade, min_fde, miss_rate
 
 
 def test_ade_fde_zero_for_identical_trajectories():
@@ -53,3 +53,37 @@ def test_min_ade_fde_averages_over_batch_after_picking_best_mode():
 
     assert math.isclose(min_ade(pred, target).item(), 1.0, abs_tol=1e-5)  # mean(0, 2)
     assert math.isclose(min_fde(pred, target).item(), 1.0, abs_tol=1e-5)
+
+
+def test_miss_rate_all_hit_when_best_mode_within_threshold():
+    target = torch.zeros(2, 1, 2)
+    pred = torch.zeros(2, 2, 1, 2)
+    pred[0, 0, 0, 0] = 1.0  # best-mode FDE = 1.0m, within default 2.0m threshold
+    pred[1, 0, 0, 0] = 1.9  # best-mode FDE = 1.9m, still within threshold
+    assert miss_rate(pred, target).item() == 0.0
+
+
+def test_miss_rate_all_miss_when_best_mode_exceeds_threshold():
+    target = torch.zeros(2, 1, 2)
+    pred = torch.zeros(2, 2, 1, 2)
+    pred[0, :, 0, 0] = 5.0  # every mode misses by 5m
+    pred[1, :, 0, 0] = 10.0  # every mode misses by 10m
+    assert miss_rate(pred, target).item() == 1.0
+
+
+def test_miss_rate_averages_hits_and_misses():
+    target = torch.zeros(4, 1, 2)
+    pred = torch.zeros(4, 1, 1, 2)  # K=1, so "best" mode is the only mode
+    pred[0, 0, 0, 0] = 1.0  # hit (within 2.0m)
+    pred[1, 0, 0, 0] = 2.0  # hit (exactly at threshold, not a miss)
+    pred[2, 0, 0, 0] = 2.01  # miss (just over threshold)
+    pred[3, 0, 0, 0] = 100.0  # miss
+    assert math.isclose(miss_rate(pred, target).item(), 0.5, abs_tol=1e-5)
+
+
+def test_miss_rate_custom_threshold():
+    target = torch.zeros(1, 1, 2)
+    pred = torch.zeros(1, 1, 1, 2)
+    pred[0, 0, 0, 0] = 3.0
+    assert miss_rate(pred, target, threshold=2.0).item() == 1.0
+    assert miss_rate(pred, target, threshold=5.0).item() == 0.0
