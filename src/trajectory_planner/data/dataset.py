@@ -18,10 +18,16 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from trajectory_planner.data.map import load_lane_centerlines
+
 NUM_OBS = 50
 NUM_FUTURE = 60
 PAST_FEATURE_COLS = ["position_x", "position_y", "velocity_x", "velocity_y", "heading"]
 DYNAMIC_OBJECT_TYPES = {"vehicle", "pedestrian", "cyclist", "motorcyclist", "bus"}
+
+MAP_RADIUS = 50.0  # meters from the focal agent's last observed position
+MAX_MAP_SEGMENTS = 16
+MAP_SEGMENT_POINTS = 10
 
 
 @dataclass
@@ -38,6 +44,8 @@ class Scenario:
     future_full: torch.Tensor  # (NUM_FUTURE, 5): x, y, vx, vy, heading -- for closed-loop training
     neighbor_future: torch.Tensor  # (N, NUM_FUTURE, 5)
     neighbor_future_mask: torch.Tensor  # (N, NUM_FUTURE) bool
+    map_polylines: torch.Tensor  # (M, MAP_SEGMENT_POINTS, 2): nearby lane centerlines
+    map_point_mask: torch.Tensor  # (M, MAP_SEGMENT_POINTS) bool, True where a point is valid
 
 
 def _rotation_matrix(theta: float) -> np.ndarray:
@@ -73,6 +81,32 @@ def _track_array(sub_df: pd.DataFrame, timesteps: range, rot: np.ndarray, origin
     return arr, mask
 
 
+def _nearby_map_polylines(
+    scenario_dir: Path, origin: np.ndarray, rot: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Selects lane centerlines with any point within MAP_RADIUS of `origin`
+    (world frame), keeps the closest MAX_MAP_SEGMENTS, and transforms each
+    into the focal agent's local frame, truncated/padded to
+    MAP_SEGMENT_POINTS with a per-point validity mask.
+    """
+    candidates = []
+    for centerline in load_lane_centerlines(scenario_dir):
+        min_dist = float(np.linalg.norm(centerline - origin, axis=1).min())
+        if min_dist <= MAP_RADIUS:
+            candidates.append((min_dist, centerline))
+    candidates.sort(key=lambda c: c[0])
+    candidates = candidates[:MAX_MAP_SEGMENTS]
+
+    map_polylines = np.zeros((len(candidates), MAP_SEGMENT_POINTS, 2), dtype=np.float32)
+    map_point_mask = np.zeros((len(candidates), MAP_SEGMENT_POINTS), dtype=bool)
+    for i, (_, centerline) in enumerate(candidates):
+        local = (rot @ (centerline - origin).T).T
+        n = min(len(local), MAP_SEGMENT_POINTS)
+        map_polylines[i, :n] = local[:n]
+        map_point_mask[i, :n] = True
+    return map_polylines, map_point_mask
+
+
 class TrajectoryDataset(Dataset):
     """Loads Argoverse 2 Motion Forecasting scenarios from a directory of
     per-scenario subdirectories (e.g. `data/train/`)."""
@@ -102,6 +136,7 @@ class TrajectoryDataset(Dataset):
         return scenario
 
     def _parse(self, idx: int) -> Scenario:
+        scenario_dir = self.scenario_dirs[idx]
         scenario_id, df = self._load_parquet(idx)
 
         focal_id = df["focal_track_id"].iloc[0]
@@ -156,6 +191,8 @@ class TrajectoryDataset(Dataset):
                 sub_future, range(NUM_OBS, NUM_OBS + NUM_FUTURE), rot, origin, theta
             )
 
+        map_polylines, map_point_mask = _nearby_map_polylines(scenario_dir, origin, rot)
+
         return Scenario(
             scenario_id=scenario_id,
             past=torch.from_numpy(past_arr),
@@ -167,4 +204,6 @@ class TrajectoryDataset(Dataset):
             future_full=torch.from_numpy(future_full_arr),
             neighbor_future=torch.from_numpy(neighbor_future),
             neighbor_future_mask=torch.from_numpy(neighbor_future_mask),
+            map_polylines=torch.from_numpy(map_polylines),
+            map_point_mask=torch.from_numpy(map_point_mask),
         )

@@ -33,7 +33,9 @@ def check_mode_diversity(
 
     for batch in loader:
         batch: Batch = batch.to(device)
-        trajs, logits = model(batch.past, batch.neighbor_past, batch.neighbor_mask)
+        trajs, logits = model(
+            batch.past, batch.neighbor_past, batch.neighbor_mask, batch.map_polylines, batch.map_point_mask
+        )
         b, k = trajs.shape[0], trajs.shape[1]
 
         endpoints = trajs[:, :, -1, :]  # (B, K, 2)

@@ -16,6 +16,8 @@ Built on [Argoverse 2 Motion Forecasting](https://www.argoverse.org/av2.html).
 - [x] Closed-loop multi-agent simulation (stretch)
 - [x] Closed-loop stability fix (DynamicsModel + unrolled training)
 - [x] Scaled up to a larger (5,000/1,000-scenario) dataset
+- [x] Map/lane context (Milestone 2)
+- [x] Ablation study (Milestone 3)
 
 ## Results
 
@@ -23,13 +25,14 @@ All models trained on 1,000 train / evaluated on 200 val scenarios. The
 multi-modal model predicts K candidate trajectories with probabilities, so it's
 scored with minADE/minFDE (best-of-K) rather than single-path ADE/FDE:
 
-| Model                        | ADE (m) | FDE (m) | Miss Rate |
-|-------------------------------|---------|---------|-----------|
-| Constant-velocity (sanity baseline) | 4.60 | 11.69 | — |
-| GRU encoder-decoder           | 4.04    | 9.98    | — |
-| Transformer (self-attn + neighbor cross-attn) | 4.22 | 10.14 | — |
-| Multi-modal Transformer (K=15) | 1.73 | 3.35 | 0.545 |
-| Multi-modal Transformer (top-6 of 15, for K=6 comparability) | 2.14 | 4.57 | 0.570 |
+| Model                        | ADE / minADE (m) | FDE / minFDE (m) | maxADE (m) | maxFDE (m) | Miss Rate |
+|-------------------------------|---------|---------|---------|---------|-----------|
+| Constant-velocity (sanity baseline) | 4.60 | 11.69 | — | — | — |
+| GRU encoder-decoder           | 4.04    | 9.98    | — | — | — |
+| Transformer (self-attn + neighbor cross-attn) | 4.22 | 10.14 | — | — | — |
+| Multi-modal Transformer (K=15) | 1.73 | 3.35 | 56.70 | 110.88 | 0.545 |
+| Multi-modal Transformer (top-6 of 15, for K=6 comparability) | 2.14 | 4.57 | 10.63 | 26.11 | 0.570 |
+| Multi-modal Transformer + map context (K=15) | 1.71 | 3.31 | 63.22 | 121.94 | 0.565 |
 
 Miss Rate uses Argoverse's standard definition: a scene "misses" if the
 best-of-K mode's FDE exceeds 2.0m. The K=6 row takes the 6 highest-probability
@@ -39,6 +42,15 @@ chance of covering the true future; noted as a caveat, not swapped in as the
 headline number). ~50% Miss Rate is in line with a small-dataset model — the
 published leaderboard's best K=6 entries (trained on the full ~200k scenarios)
 get well under 20%.
+
+maxADE/maxFDE (worst-of-K, complementing minADE/minFDE) look alarming at
+first glance — 56-63m at K=15 — but this is the expected flip side of the
+verified mode diversity (see Milestone 1 below): with 15 genuinely
+spread-out candidate futures, some of them will be very wrong for any given
+actual outcome, especially wide-fanning modes covering unlikely maneuvers.
+The top-6-by-probability subset's maxADE/maxFDE (10.6m/26.1m) are far more
+reasonable, since it drops the long-tail exploratory modes and keeps only
+the ones the model is actually confident in.
 
 All learned models comfortably beat the constant-velocity sanity baseline. The
 single-path Transformer doesn't yet beat the simpler GRU here — attention-based
@@ -82,6 +94,33 @@ near-duplicates bunched together).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the encoder, neighbor
 cross-attention, multi-modal head, and winner-takes-all loss fit together.
+
+### Milestone 2: map/lane context
+
+`data/map.py` parses Argoverse 2's per-scenario map archive for lane
+centerlines; `data/dataset.py` keeps the segments within 50m of the focal
+agent's last observed position (capped at 16, closest-first) and transforms
+them into its local frame. `MultiModalTransformer` optionally (`use_map=true`)
+encodes each lane segment with the same `TemporalEncoder` already used for
+agent tracks, then cross-attends it in exactly like neighbor context
+(`configs/multimodal_transformer_map.yaml`).
+
+Result: a small, mixed improvement, not a clean win. minADE 1.73→1.71,
+minFDE 3.35→3.31 (~1% better), but Miss Rate 0.545→0.565 (slightly worse).
+Mode diversity stayed healthy (46.8m mean pairwise spread vs. 45.1m without
+map — no collapse from adding it). See [ABLATIONS.md](ABLATIONS.md) for the
+full writeup of why this signal is weaker than published map-context results
+typically show (same small 1,000-scenario training set as everything else,
+a deliberately simple segment-independent fusion vs. full VectorNet-style
+lane-graph propagation, and a mild overfitting signal in the loss curve from
+reusing the no-map model's epoch count on a larger model) — this is a
+first-pass result, not evidence the idea doesn't work.
+
+### Milestone 3: ablation study
+
+[ABLATIONS.md](ABLATIONS.md) consolidates three comparisons into one table
+with rationale per row: GRU vs. Transformer, single-mode vs. multi-modal,
+and with vs. without map context.
 
 Animated version of a single-path prediction (neighbors + agent move through the observed window, then ground truth and prediction play out together so divergence is visible over time):
 
@@ -200,6 +239,7 @@ Argoverse 2 can't give longer *scenarios* (every one is a fixed 5s history +
 | GRU: ADE / FDE | 4.04 / 9.98 | 3.47 / 8.93 |
 | Transformer: ADE / FDE | 4.22 / 10.14 | 3.81 / 9.62 |
 | Multi-modal (minADE/minFDE, K=15) | 1.73 / 3.35 | 1.47 / 2.97 |
+| Multi-modal (maxADE/maxFDE, K=15) | 56.70 / 110.88 | 49.55 / 101.32 |
 
 Every model improved in absolute terms with more data, as expected. One
 honest result that didn't go the way the hypothesis predicted: the
@@ -208,7 +248,9 @@ between them didn't close (4.5% worse at 1k scenarios vs. ~10% worse at 5k).
 5x more data wasn't enough to flip that story here -- either it needs the
 full ~200k-scenario dataset to show attention's advantage, or the GRU is
 just a better fit for single-agent-only prediction at this problem scale.
-Reporting it as-is rather than the tidier story.
+Reporting it as-is rather than the tidier story. maxADE/maxFDE improved
+with more data too (56.70/110.88 -> 49.55/101.32), so the worst mode in the
+set also got a bit less wrong, not just the best one.
 
 The DynamicsModel was retrained with fewer epochs (15 vs. 50) to keep total
 time reasonable given its 20-step-unroll cost scales with dataset size; its
@@ -264,7 +306,7 @@ uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/baseline_g
 
 ```
 src/trajectory_planner/
-  data/       # dataset loading + batching (Argoverse 2 scenario parsing)
+  data/       # dataset loading + batching (Argoverse 2 scenario parsing), map.py (lane centerlines)
   models/     # GRU baseline, Transformer, multi-modal Transformer, DynamicsModel
   geometry.py # torch-batched rotation/re-centering (used by unrolled training)
   metrics.py  # ADE / FDE / minADE / minFDE / Miss Rate

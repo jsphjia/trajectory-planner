@@ -17,7 +17,9 @@ def multimodal_loss(model: torch.nn.Module, batch: Batch, cls_weight: float = 1.
     head to predict which mode will win. Avoids all modes collapsing to the
     mean trajectory, which a naive average-over-all-modes loss would cause.
     """
-    trajs, logits = model(batch.past, batch.neighbor_past, batch.neighbor_mask)  # (B,K,T,2), (B,K)
+    trajs, logits = model(
+        batch.past, batch.neighbor_past, batch.neighbor_mask, batch.map_polylines, batch.map_point_mask
+    )  # (B,K,T,2), (B,K)
     target = batch.future.unsqueeze(1)  # (B, 1, T, 2)
     dist = torch.linalg.norm(trajs - target, dim=-1).mean(dim=-1)  # (B, K) per-mode ADE
     winner = dist.argmin(dim=1)  # (B,)

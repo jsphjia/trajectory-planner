@@ -6,7 +6,12 @@ import torch
 from torch.utils.data import DataLoader
 
 from trajectory_planner.data.collate import collate_scenarios
-from trajectory_planner.data.dataset import NUM_FUTURE, NUM_OBS, TrajectoryDataset
+from trajectory_planner.data.dataset import (
+    MAP_SEGMENT_POINTS,
+    NUM_FUTURE,
+    NUM_OBS,
+    TrajectoryDataset,
+)
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "train"
 
@@ -104,3 +109,24 @@ def test_collate_pads_future_fields_consistently():
     assert batch.future_full.shape == (len(samples), NUM_FUTURE, 5)
     assert batch.neighbor_future.shape == (len(samples), max_n, NUM_FUTURE, 5)
     assert batch.neighbor_future_mask.shape == (len(samples), max_n, NUM_FUTURE)
+
+
+def test_map_polylines_shapes_and_no_nans():
+    ds = TrajectoryDataset(DATA_DIR)
+    sample = ds[0]
+
+    m = sample.map_polylines.shape[0]
+    assert sample.map_polylines.shape == (m, MAP_SEGMENT_POINTS, 2)
+    assert sample.map_point_mask.shape == (m, MAP_SEGMENT_POINTS)
+    assert not torch.isnan(sample.map_polylines).any()
+    assert m > 0  # this scenario should have at least one nearby lane segment
+
+
+def test_collate_pads_map_polylines():
+    ds = TrajectoryDataset(DATA_DIR)
+    samples = [ds[i] for i in range(min(3, len(ds)))]
+    batch = collate_scenarios(samples)
+
+    max_m = max(s.map_polylines.shape[0] for s in samples)
+    assert batch.map_polylines.shape == (len(samples), max_m, MAP_SEGMENT_POINTS, 2)
+    assert batch.map_point_mask.shape == (len(samples), max_m, MAP_SEGMENT_POINTS)

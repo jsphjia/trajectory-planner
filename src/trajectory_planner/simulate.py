@@ -42,6 +42,7 @@ from trajectory_planner.data.dataset import (
     _rotation_matrix,
     _wrap_angle,
 )
+from trajectory_planner.data.map import load_lane_centerlines
 from trajectory_planner.models.dynamics import DynamicsModel, decode_heading
 from trajectory_planner.train import MODEL_REGISTRY, get_device
 
@@ -96,12 +97,13 @@ def load_map(scenario_dir: Path) -> dict[str, list[np.ndarray]]:
     with open(map_path) as f:
         data = json.load(f)
 
-    def to_xy(points: list[dict]) -> np.ndarray:
-        return np.array([[p["x"], p["y"]] for p in points], dtype=np.float32)
-
+    drivable_areas = [
+        np.array([[p["x"], p["y"]] for p in a["area_boundary"]], dtype=np.float32)
+        for a in data["drivable_areas"].values()
+    ]
     return {
-        "drivable_areas": [to_xy(a["area_boundary"]) for a in data["drivable_areas"].values()],
-        "lane_centerlines": [to_xy(s["centerline"]) for s in data["lane_segments"].values()],
+        "drivable_areas": drivable_areas,
+        "lane_centerlines": load_lane_centerlines(scenario_dir),
     }
 
 

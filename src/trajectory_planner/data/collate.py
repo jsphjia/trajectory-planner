@@ -1,5 +1,5 @@
 """Batches a list of `Scenario` samples, padding the variable-sized neighbor
-dimension to the batch max.
+and map-segment dimensions to the batch max.
 """
 
 from dataclasses import dataclass
@@ -21,6 +21,8 @@ class Batch:
     future_full: torch.Tensor  # (B, NUM_FUTURE, 5)
     neighbor_future: torch.Tensor  # (B, max_N, NUM_FUTURE, 5)
     neighbor_future_mask: torch.Tensor  # (B, max_N, NUM_FUTURE) bool
+    map_polylines: torch.Tensor  # (B, max_M, MAP_SEGMENT_POINTS, 2)
+    map_point_mask: torch.Tensor  # (B, max_M, MAP_SEGMENT_POINTS) bool
 
     def to(self, device: torch.device) -> "Batch":
         return Batch(
@@ -34,13 +36,17 @@ class Batch:
             future_full=self.future_full.to(device),
             neighbor_future=self.neighbor_future.to(device),
             neighbor_future_mask=self.neighbor_future_mask.to(device),
+            map_polylines=self.map_polylines.to(device),
+            map_point_mask=self.map_point_mask.to(device),
         )
 
 
 def collate_scenarios(samples: list[Scenario]) -> Batch:
     max_n = max((s.neighbor_past.shape[0] for s in samples), default=0)
+    max_m = max((s.map_polylines.shape[0] for s in samples), default=0)
     num_obs = samples[0].past.shape[0]
     num_future = samples[0].future_full.shape[0]
+    map_points = samples[0].map_polylines.shape[1]
 
     neighbor_past = torch.zeros(len(samples), max_n, num_obs, 5)
     neighbor_mask = torch.zeros(len(samples), max_n, num_obs, dtype=torch.bool)
@@ -54,6 +60,14 @@ def collate_scenarios(samples: list[Scenario]) -> Batch:
             neighbor_future[i, :n] = s.neighbor_future
             neighbor_future_mask[i, :n] = s.neighbor_future_mask
 
+    map_polylines = torch.zeros(len(samples), max_m, map_points, 2)
+    map_point_mask = torch.zeros(len(samples), max_m, map_points, dtype=torch.bool)
+    for i, s in enumerate(samples):
+        m = s.map_polylines.shape[0]
+        if m > 0:
+            map_polylines[i, :m] = s.map_polylines
+            map_point_mask[i, :m] = s.map_point_mask
+
     return Batch(
         scenario_ids=[s.scenario_id for s in samples],
         past=torch.stack([s.past for s in samples]),
@@ -65,4 +79,6 @@ def collate_scenarios(samples: list[Scenario]) -> Batch:
         future_full=torch.stack([s.future_full for s in samples]),
         neighbor_future=neighbor_future,
         neighbor_future_mask=neighbor_future_mask,
+        map_polylines=map_polylines,
+        map_point_mask=map_point_mask,
     )

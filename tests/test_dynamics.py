@@ -55,6 +55,8 @@ def _dummy_batch(b: int, n: int) -> Batch:
         future_full=torch.randn(b, NUM_FUTURE, 5),
         neighbor_future=torch.randn(b, n, NUM_FUTURE, 5),
         neighbor_future_mask=torch.ones(b, n, NUM_FUTURE, dtype=torch.bool),
+        map_polylines=torch.zeros(b, 0, 10, 2),
+        map_point_mask=torch.zeros(b, 0, 10, dtype=torch.bool),
     )
 
 

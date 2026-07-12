@@ -5,13 +5,14 @@ model should comfortably beat it.
 
 import argparse
 from pathlib import Path
+from typing import NamedTuple
 
 import torch
 from torch.utils.data import DataLoader
 
 from trajectory_planner.data.collate import Batch, collate_scenarios
 from trajectory_planner.data.dataset import NUM_FUTURE, TrajectoryDataset
-from trajectory_planner.metrics import ade, fde, min_ade, min_fde, miss_rate
+from trajectory_planner.metrics import ade, fde, max_ade, max_fde, min_ade, min_fde, miss_rate
 from trajectory_planner.train import MODEL_REGISTRY, get_device
 
 MULTIMODAL_MODELS = {"multimodal_transformer"}
@@ -47,33 +48,51 @@ def evaluate_model(
     return total_ade / n, total_fde / n
 
 
+class MultiModalMetrics(NamedTuple):
+    min_ade: float
+    min_fde: float
+    max_ade: float
+    max_fde: float
+    miss_rate: float
+
+
 @torch.no_grad()
 def evaluate_multimodal_model(
     model: torch.nn.Module,
     loader: DataLoader,
     device: torch.device,
     top_k: int | None = None,
-) -> tuple[float, float, float]:
+) -> MultiModalMetrics:
     """model(batch) -> (trajs, logits) where trajs: (B, K, future_steps, 2).
 
     If `top_k` is given, only the `top_k` highest-probability modes per scene
     are scored (e.g. to compare against Argoverse's standard K=6 setting
     using a model trained with more modes than that) instead of the full K.
+
+    max_ade/max_fde (worst-of-K) are reported alongside min_ade/min_fde
+    (best-of-K) since minADE alone can look good purely from one lucky mode
+    while the rest of the set is poor -- maxADE/maxFDE show how bad the
+    worst candidate in the set actually is.
     """
-    total_min_ade, total_min_fde, total_miss, n = 0.0, 0.0, 0.0, 0
+    totals = {"min_ade": 0.0, "min_fde": 0.0, "max_ade": 0.0, "max_fde": 0.0, "miss_rate": 0.0}
+    n = 0
     for batch in loader:
         batch: Batch = batch.to(device)
-        trajs, logits = model(batch.past, batch.neighbor_past, batch.neighbor_mask)
+        trajs, logits = model(
+            batch.past, batch.neighbor_past, batch.neighbor_mask, batch.map_polylines, batch.map_point_mask
+        )
         if top_k is not None:
             top_idx = logits.topk(top_k, dim=1).indices  # (B, top_k)
             idx = top_idx[..., None, None].expand(-1, -1, trajs.shape[2], trajs.shape[3])
             trajs = torch.gather(trajs, 1, idx)
         bs = batch.past.shape[0]
-        total_min_ade += min_ade(trajs, batch.future).item() * bs
-        total_min_fde += min_fde(trajs, batch.future).item() * bs
-        total_miss += miss_rate(trajs, batch.future).item() * bs
+        totals["min_ade"] += min_ade(trajs, batch.future).item() * bs
+        totals["min_fde"] += min_fde(trajs, batch.future).item() * bs
+        totals["max_ade"] += max_ade(trajs, batch.future).item() * bs
+        totals["max_fde"] += max_fde(trajs, batch.future).item() * bs
+        totals["miss_rate"] += miss_rate(trajs, batch.future).item() * bs
         n += bs
-    return total_min_ade / n, total_min_fde / n, total_miss / n
+    return MultiModalMetrics(**{k: v / n for k, v in totals.items()})
 
 
 def main() -> None:
@@ -104,16 +123,17 @@ def main() -> None:
 
     if name in MULTIMODAL_MODELS:
         num_modes = m.get("num_modes")
-        model_ade, model_fde, model_miss = evaluate_multimodal_model(model, val_loader, device)
+        metrics = evaluate_multimodal_model(model, val_loader, device)
         print(
-            f"{name} model (K={num_modes}): minADE={model_ade:.3f}  minFDE={model_fde:.3f}  "
-            f"MissRate={model_miss:.3f}"
+            f"{name} model (K={num_modes}): minADE={metrics.min_ade:.3f}  minFDE={metrics.min_fde:.3f}  "
+            f"maxADE={metrics.max_ade:.3f}  maxFDE={metrics.max_fde:.3f}  MissRate={metrics.miss_rate:.3f}"
         )
         if num_modes and num_modes > 6:
-            k6_ade, k6_fde, k6_miss = evaluate_multimodal_model(model, val_loader, device, top_k=6)
+            k6 = evaluate_multimodal_model(model, val_loader, device, top_k=6)
             print(
                 f"{name} model (top-6 of {num_modes}, for K=6 comparability): "
-                f"minADE_6={k6_ade:.3f}  minFDE_6={k6_fde:.3f}  MissRate_6={k6_miss:.3f}"
+                f"minADE_6={k6.min_ade:.3f}  minFDE_6={k6.min_fde:.3f}  "
+                f"maxADE_6={k6.max_ade:.3f}  maxFDE_6={k6.max_fde:.3f}  MissRate_6={k6.miss_rate:.3f}"
             )
     else:
         model_ade, model_fde = evaluate_model(

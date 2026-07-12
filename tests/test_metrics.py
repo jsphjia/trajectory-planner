@@ -2,7 +2,7 @@ import math
 
 import torch
 
-from trajectory_planner.metrics import ade, fde, min_ade, min_fde, miss_rate
+from trajectory_planner.metrics import ade, fde, max_ade, max_fde, min_ade, min_fde, miss_rate
 
 
 def test_ade_fde_zero_for_identical_trajectories():
@@ -53,6 +53,40 @@ def test_min_ade_fde_averages_over_batch_after_picking_best_mode():
 
     assert math.isclose(min_ade(pred, target).item(), 1.0, abs_tol=1e-5)  # mean(0, 2)
     assert math.isclose(min_fde(pred, target).item(), 1.0, abs_tol=1e-5)
+
+
+def test_max_ade_fde_pick_the_worst_mode():
+    target = torch.zeros(1, 3, 2)
+    target[0, :, 0] = 5.0  # ground truth is constant offset of 5 in x
+
+    pred = torch.zeros(1, 3, 3, 2)  # (B=1, K=3, T=3, 2)
+    pred[0, 0, :, 0] = 0.0  # mode 0: off by 5 the whole way (worst)
+    pred[0, 1, :, 0] = 5.0  # mode 1: exact match (best)
+    pred[0, 2, :, 0] = 4.0  # mode 2: off by 1 (middle)
+
+    assert math.isclose(max_ade(pred, target).item(), 5.0, abs_tol=1e-5)
+    assert math.isclose(max_fde(pred, target).item(), 5.0, abs_tol=1e-5)
+
+
+def test_max_ade_fde_averages_over_batch_after_picking_worst_mode():
+    target = torch.zeros(2, 2, 2)
+    pred = torch.zeros(2, 2, 2, 2)  # (B=2, K=2, T=2, 2)
+    # sample 0: worst mode has ADE/FDE 10
+    pred[0, 0, :, 0] = 0.0
+    pred[0, 1, :, 0] = 10.0
+    # sample 1: worst mode has ADE/FDE 20
+    pred[1, 0, :, 0] = 2.0
+    pred[1, 1, :, 0] = 20.0
+
+    assert math.isclose(max_ade(pred, target).item(), 15.0, abs_tol=1e-5)  # mean(10, 20)
+    assert math.isclose(max_fde(pred, target).item(), 15.0, abs_tol=1e-5)
+
+
+def test_max_ade_fde_equals_min_when_k_is_one():
+    target = torch.zeros(3, 2, 2)
+    pred = torch.randn(3, 1, 2, 2)
+    assert math.isclose(max_ade(pred, target).item(), min_ade(pred, target).item(), abs_tol=1e-5)
+    assert math.isclose(max_fde(pred, target).item(), min_fde(pred, target).item(), abs_tol=1e-5)
 
 
 def test_miss_rate_all_hit_when_best_mode_within_threshold():
