@@ -1,0 +1,23 @@
+model:
+  name: multimodal_transformer
+  input_dim: 5
+  d_model: 64
+  nhead: 4
+  num_layers: 2
+  max_len: 50
+  num_modes: 15
+
+data:
+  train_dir: data_big/train
+  val_dir: data_big/val
+  max_neighbors: 20
+
+train:
+  batch_size: 32
+  epochs: 30
+  lr: 0.001
+  seed: 0
+  cls_weight: 2.0
+  lr_schedule: one_cycle
+  grad_clip: 1.0
+  checkpoint_dir: checkpoints/multimodal_transformer_big

@@ -15,6 +15,7 @@ Built on [Argoverse 2 Motion Forecasting](https://www.argoverse.org/av2.html).
 - [x] Multi-modal prediction (stretch)
 - [x] Closed-loop multi-agent simulation (stretch)
 - [x] Closed-loop stability fix (DynamicsModel + unrolled training)
+- [x] Scaled up to a larger (5,000/1,000-scenario) dataset
 
 ## Results
 
@@ -111,12 +112,47 @@ Caveat: this model is trained/evaluated on the same 1,000/200-scenario slice
 as everything else here, and hasn't been tested on scenario types outside
 that sample (dense intersections, highway merges, etc.).
 
+## Scaling up: 5,000/1,000 scenarios
+
+Argoverse 2 can't give longer *scenarios* (every one is a fixed 5s history +
+6s future -- a hard constraint of the dataset, not a setting), but it can give
+*more* of them. Retrained all four models on a 5x larger slice
+(`configs/*_big.yaml`, data in a separate `data_big/` so the original
+1,000/200 results above stay reproducible):
+
+| Model | Small data (1k/200) | Big data (5k/1k) |
+|---|---|---|
+| GRU: ADE / FDE | 4.04 / 9.98 | 3.47 / 8.93 |
+| Transformer: ADE / FDE | 4.22 / 10.14 | 3.81 / 9.62 |
+| Multi-modal (minADE/minFDE, K=15) | 1.73 / 3.35 | 1.47 / 2.97 |
+
+Every model improved in absolute terms with more data, as expected. One
+honest result that didn't go the way the hypothesis predicted: the
+single-path Transformer still doesn't beat the GRU, and the *relative* gap
+between them didn't close (4.5% worse at 1k scenarios vs. ~10% worse at 5k).
+5x more data wasn't enough to flip that story here -- either it needs the
+full ~200k-scenario dataset to show attention's advantage, or the GRU is
+just a better fit for single-agent-only prediction at this problem scale.
+Reporting it as-is rather than the tidier story.
+
+The DynamicsModel was retrained with fewer epochs (15 vs. 50) to keep total
+time reasonable given its 20-step-unroll cost scales with dataset size; its
+loss was still decreasing at the end and hadn't fully converged. Re-ran the
+same 25s, 6-vehicle simulation anyway to check whether that mattered for the
+actual goal (closed-loop stability, not raw loss) -- it still holds smooth,
+physically plausible paths for the entire rollout with no looping, so the
+stability fix generalizes even with a less-converged model.
+
 ## Setup
 
 ```bash
 uv sync
 brew install s5cmd  # only needed to (re-)download data
 uv run python scripts/download_data.py --train-n 1000 --val-n 200
+
+# optional: a 5x larger slice for the *_big.yaml configs (kept separate so the
+# original 1,000/200 results above stay reproducible)
+uv run python scripts/download_data.py --train-n 5000 --val-n 1000 --data-dir data_big
 ```
 
 Requires [uv](https://docs.astral.sh/uv/). Runs on CPU or Apple Silicon (MPS).
@@ -138,6 +174,10 @@ uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_tran
 
 # add --animate to also save a GIF of the scene playing out (past -> predicted vs. ground truth)
 uv run python -m trajectory_planner.viz --checkpoint checkpoints/multimodal_transformer/model.pt --out-dir outputs/viz_multimodal --animate
+
+# same commands work against the *_big.yaml configs / data_big/ scenario slice, e.g.:
+uv run python -m trajectory_planner.train --config configs/baseline_gru_big.yaml
+uv run python -m trajectory_planner.evaluate --checkpoint checkpoints/baseline_gru_big/model.pt --val-dir data_big/val
 ```
 
 ## Project layout

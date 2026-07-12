@@ -127,12 +127,18 @@ def run_epoch(
     return total_loss / n_samples
 
 
+def build_model(cfg: dict[str, Any]) -> DynamicsModel:
+    m = dict(cfg["model"])
+    m.pop("name", None)
+    return DynamicsModel(**m)
+
+
 def train(cfg: dict[str, Any]) -> DynamicsModel:
     torch.manual_seed(cfg["train"]["seed"])
     device = get_device()
     t = cfg["train"]
 
-    model = DynamicsModel(**cfg["model"]).to(device)
+    model = build_model(cfg).to(device)
     train_loader, val_loader = build_dataloaders(cfg)
     optimizer = torch.optim.Adam(model.parameters(), lr=t["lr"])
     grad_clip = t.get("grad_clip")

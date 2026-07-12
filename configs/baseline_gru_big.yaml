@@ -1,0 +1,17 @@
+model:
+  name: gru
+  input_dim: 5
+  hidden_dim: 128
+  num_layers: 1
+
+data:
+  train_dir: data_big/train
+  val_dir: data_big/val
+  max_neighbors: 20
+
+train:
+  batch_size: 32
+  epochs: 30
+  lr: 0.001
+  seed: 0
+  checkpoint_dir: checkpoints/baseline_gru_big
