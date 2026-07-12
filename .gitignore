@@ -7,9 +7,9 @@ __pycache__/
 .ruff_cache/
 
 # Data & artifacts (large, downloaded/generated, not checked in)
-data/
-checkpoints/
-outputs/
+/data/
+/checkpoints/
+/outputs/
 
 # OS
 .DS_Store
