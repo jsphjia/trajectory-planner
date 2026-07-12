@@ -101,11 +101,29 @@ holds smooth, physically plausible paths for the entire clip — no loops, no
 jitter on the previously-unstable near-stationary vehicle. This isn't a
 subtler version of the old failure; qualitatively, it doesn't happen anymore.
 
+The animation itself renders each vehicle's actual footprint as an oriented
+rectangle (not a dot) on top of the scenario's real road geometry -- lane
+centerlines and drivable-area polygons pulled directly from Argoverse 2's
+per-scenario map archive, which lines up exactly since everything here
+already lives in the same world frame:
+
 ![example stable simulation](assets/example_simulation_stable.gif)
+
+Note the divergence visible late in the clip: the focal vehicle's real path
+(dashed) turns onto a different road at the intersection while the simulated
+path continues straight. That's the model's prediction *accuracy* limit, not
+a stability bug -- distinct from the looping failure above, and expected
+given this model's ADE/FDE is only measured over a 6s horizon; nothing
+constrains it to stay near ground truth for 19 additional seconds with no
+supervision. It's directly explained by the model's own accuracy: per-vehicle
+error at the 6s mark ranges from under 1m up to ~9m across this cast,
+consistent with this project's measured single-path FDE (~10m on the small
+dataset). More/longer training would tighten this, not architecture changes.
 
 ```bash
 uv run python -m trajectory_planner.train_dynamics --config configs/dynamics.yaml
 uv run python -m trajectory_planner.simulate --checkpoint checkpoints/dynamics/model.pt --scenario-idx 0 --num-steps 250
+# --no-map to skip the road background if you just want the raw trajectories
 ```
 
 Caveat: this model is trained/evaluated on the same 1,000/200-scenario slice
@@ -141,7 +159,12 @@ loss was still decreasing at the end and hadn't fully converged. Re-ran the
 same 25s, 6-vehicle simulation anyway to check whether that mattered for the
 actual goal (closed-loop stability, not raw loss) -- it still holds smooth,
 physically plausible paths for the entire rollout with no looping, so the
-stability fix generalizes even with a less-converged model.
+stability fix generalizes even with a less-converged model. It is, however,
+noticeably *less accurate* right now (per-vehicle error at the 6s mark of
+6-30m, vs. 1-9m for the fully-trained small-data checkpoint) purely because
+it was cut short at 15 epochs -- `checkpoints/dynamics/model.pt` (small
+dataset) is the better checkpoint to use today; `dynamics_big` would need
+more epochs before it's actually an upgrade rather than just more data.
 
 ## Setup
 

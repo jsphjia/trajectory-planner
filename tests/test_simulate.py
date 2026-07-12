@@ -1,8 +1,13 @@
+from pathlib import Path
+
 import numpy as np
+import pytest
 import torch
 
 from trajectory_planner.data.dataset import NUM_OBS
-from trajectory_planner.simulate import build_agent_input, rollout, select_cast
+from trajectory_planner.simulate import build_agent_input, load_map, rollout, select_cast, vehicle_corners
+
+DATA_DIR = Path(__file__).parent.parent / "data" / "val"
 
 
 def _straight_line_track(start_xy, velocity_xy, heading, num_steps=NUM_OBS):
@@ -85,3 +90,33 @@ def test_rollout_continues_straight_line_motion():
         [10 * step_size * np.cos(heading), 10 * step_size * np.sin(heading)]
     )
     assert np.allclose(arr[-1, :2], expected_final, atol=1e-3)
+
+
+def test_vehicle_corners_centered_and_oriented():
+    center = np.array([10.0, -5.0])
+    corners = vehicle_corners(center, heading=0.0, length=4.0, width=2.0)
+    assert corners.shape == (4, 2)
+    # centroid of the rectangle should be back at `center`
+    assert np.allclose(corners.mean(axis=0), center, atol=1e-5)
+    # facing +x (heading=0): the two "front" corners should be at x = center.x + length/2
+    front_x = corners[:, 0].max()
+    assert np.isclose(front_x, center[0] + 2.0, atol=1e-5)
+
+
+def test_vehicle_corners_rotates_with_heading():
+    center = np.array([0.0, 0.0])
+    corners_0 = vehicle_corners(center, heading=0.0, length=4.0, width=2.0)
+    corners_90 = vehicle_corners(center, heading=np.pi / 2, length=4.0, width=2.0)
+    # rotating heading by 90 degrees should rotate the footprint by 90 degrees too:
+    # what was the "front" (max x) should now be the "top" (max y).
+    assert np.isclose(corners_90[:, 1].max(), corners_0[:, 0].max(), atol=1e-5)
+
+
+@pytest.mark.skipif(not DATA_DIR.exists(), reason="requires downloaded scenarios in data/val")
+def test_load_map_returns_nonempty_polylines_for_real_scenario():
+    scenario_dir = sorted(p for p in DATA_DIR.iterdir() if p.is_dir())[0]
+    map_data = load_map(scenario_dir)
+    assert len(map_data["lane_centerlines"]) > 0
+    assert all(cl.shape[1] == 2 for cl in map_data["lane_centerlines"])
+    assert len(map_data["drivable_areas"]) > 0
+    assert all(area.shape[1] == 2 for area in map_data["drivable_areas"])

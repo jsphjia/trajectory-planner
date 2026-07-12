@@ -23,6 +23,7 @@ Two kinds of models can drive the rollout:
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib
@@ -33,6 +34,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
+from matplotlib.patches import Polygon as MplPolygon
 
 from trajectory_planner.data.dataset import (
     DYNAMIC_OBJECT_TYPES,
@@ -83,6 +85,42 @@ def load_world_frame_tracks(
             )
 
     return focal_id, past_by_agent, future_by_agent, scenario_dir.name
+
+
+def load_map(scenario_dir: Path) -> dict[str, list[np.ndarray]]:
+    """Parses the scenario's log_map_archive JSON for background rendering:
+    drivable-area polygons and lane centerlines, in the same world frame as
+    load_world_frame_tracks (no transform needed).
+    """
+    map_path = next(scenario_dir.glob("log_map_archive_*.json"))
+    with open(map_path) as f:
+        data = json.load(f)
+
+    def to_xy(points: list[dict]) -> np.ndarray:
+        return np.array([[p["x"], p["y"]] for p in points], dtype=np.float32)
+
+    return {
+        "drivable_areas": [to_xy(a["area_boundary"]) for a in data["drivable_areas"].values()],
+        "lane_centerlines": [to_xy(s["centerline"]) for s in data["lane_segments"].values()],
+    }
+
+
+def vehicle_corners(
+    center: np.ndarray, heading: float, length: float = 4.5, width: float = 2.0
+) -> np.ndarray:
+    """Returns the (4, 2) world-frame corners of a vehicle footprint centered
+    at `center` and oriented along `heading` (standard angle from +x axis)."""
+    c, s = np.cos(heading), np.sin(heading)
+    rot = np.array([[c, -s], [s, c]])  # body frame (+x = forward) -> world frame
+    local_corners = np.array(
+        [
+            [length / 2, width / 2],
+            [length / 2, -width / 2],
+            [-length / 2, -width / 2],
+            [-length / 2, width / 2],
+        ]
+    )
+    return local_corners @ rot.T + center
 
 
 def select_cast(focal_id: str, past_by_agent: dict[str, np.ndarray], num_agents: int = 6) -> list[str]:
@@ -214,6 +252,8 @@ def animate_simulation(
     focal_id: str,
     out_path: Path,
     fps: int = 10,
+    map_data: dict[str, list[np.ndarray]] | None = None,
+    trail_frames: int = 20,
 ) -> None:
     agent_ids = list(world_history.keys())
     total_frames = next(iter(world_history.values())).shape[0]
@@ -227,18 +267,30 @@ def animate_simulation(
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
     ax.set_aspect("equal")
+    ax.set_facecolor("#dfe3e8")
     ax.set_title("Closed-loop simulation (solid = simulated, dashed = ground truth)")
 
-    lines, dots, gt_lines = {}, {}, {}
+    if map_data is not None:
+        for area in map_data["drivable_areas"]:
+            ax.add_patch(MplPolygon(area, closed=True, facecolor="#eef1f4", edgecolor="none", zorder=0))
+        for centerline in map_data["lane_centerlines"]:
+            ax.plot(
+                centerline[:, 0], centerline[:, 1], "--", color="white", linewidth=1, zorder=1
+            )
+
+    trails, cars, gt_lines = {}, {}, {}
     for i, tid in enumerate(agent_ids):
         color = colors[i]
         label = "focal (simulated)" if tid == focal_id else None
-        (line,) = ax.plot([], [], "-", color=color, linewidth=2, label=label)
-        (dot,) = ax.plot([], [], "o", color=color, markersize=7)
-        lines[tid], dots[tid] = line, dot
+        (trail,) = ax.plot([], [], "-", color=color, linewidth=1.5, alpha=0.6, zorder=2, label=label)
+        car = MplPolygon(np.zeros((4, 2)), closed=True, facecolor=color, edgecolor="black", linewidth=0.5, zorder=3)
+        ax.add_patch(car)
+        trails[tid], cars[tid] = trail, car
         if tid in future_by_agent:
             gt_label = "focal (ground truth)" if tid == focal_id else None
-            (gt_line,) = ax.plot([], [], "--", color=color, alpha=0.4, linewidth=1.5, label=gt_label)
+            (gt_line,) = ax.plot(
+                [], [], "--", color=color, alpha=0.5, linewidth=1.5, zorder=2, label=gt_label
+            )
             gt_lines[tid] = gt_line
 
     ax.legend(loc="best", fontsize=8)
@@ -248,9 +300,10 @@ def animate_simulation(
         artists = []
         for tid in agent_ids:
             arr = world_history[tid]
-            lines[tid].set_data(arr[: frame + 1, 0], arr[: frame + 1, 1])
-            dots[tid].set_data([arr[frame, 0]], [arr[frame, 1]])
-            artists += [lines[tid], dots[tid]]
+            trail_start = max(0, frame - trail_frames)
+            trails[tid].set_data(arr[trail_start : frame + 1, 0], arr[trail_start : frame + 1, 1])
+            cars[tid].set_xy(vehicle_corners(arr[frame, :2], float(arr[frame, 4])))
+            artists += [trails[tid], cars[tid]]
             if frame >= num_obs and tid in gt_lines:
                 k = min(frame - num_obs, len(future_by_agent[tid]) - 1)
                 gt = future_by_agent[tid]
@@ -274,6 +327,7 @@ def main() -> None:
     parser.add_argument("--max-neighbors", type=int, default=20)
     parser.add_argument("--fps", type=int, default=10)
     parser.add_argument("--out-path", type=Path, default=Path("outputs/simulation.gif"))
+    parser.add_argument("--no-map", action="store_true", help="skip rendering the road/lane background")
     args = parser.parse_args()
 
     device = get_device()
@@ -296,7 +350,8 @@ def main() -> None:
         model, device, cast, past_by_agent, num_steps=args.num_steps, max_neighbors=args.max_neighbors
     )
     gt_for_cast = {tid: future_by_agent[tid] for tid in cast if tid in future_by_agent}
-    animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps)
+    map_data = None if args.no_map else load_map(scenario_dir)
+    animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps, map_data=map_data)
     print(f"saved {args.out_path}")
 
 
