@@ -17,10 +17,12 @@ from trajectory_planner.synthetic import generate_synthetic_scenario
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out_path", type=Path)
-    parser.add_argument("--num-agents", type=int, default=8)
+    parser.add_argument("--num-agents", type=int, default=10)
     parser.add_argument("--duration", type=float, default=60.0, help="seconds")
     parser.add_argument("--straight-length", type=float, default=150.0, help="meters")
-    parser.add_argument("--corner-radius", type=float, default=40.0, help="meters")
+    parser.add_argument("--corner-radius", type=float, default=45.0, help="meters")
+    parser.add_argument("--forward-lanes", type=int, default=2, help="lanes going the same direction")
+    parser.add_argument("--reverse-lanes", type=int, default=1, help="lanes going the opposite direction")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
@@ -29,6 +31,8 @@ def main() -> None:
         duration_s=args.duration,
         straight_length=args.straight_length,
         corner_radius=args.corner_radius,
+        num_forward_lanes=args.forward_lanes,
+        num_reverse_lanes=args.reverse_lanes,
         seed=args.seed,
     )
     args.out_path.parent.mkdir(parents=True, exist_ok=True)
