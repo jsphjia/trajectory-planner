@@ -46,6 +46,7 @@ class Scenario:
     neighbor_future_mask: torch.Tensor  # (N, NUM_FUTURE) bool
     map_polylines: torch.Tensor  # (M, MAP_SEGMENT_POINTS, 2): nearby lane centerlines
     map_point_mask: torch.Tensor  # (M, MAP_SEGMENT_POINTS) bool, True where a point is valid
+    lane_centerlines: list[np.ndarray]  # full scenario map, world frame -- for re-querying at a new origin/rot
 
 
 def _rotation_matrix(theta: float) -> np.ndarray:
@@ -81,16 +82,23 @@ def _track_array(sub_df: pd.DataFrame, timesteps: range, rot: np.ndarray, origin
     return arr, mask
 
 
-def _nearby_map_polylines(
-    scenario_dir: Path, origin: np.ndarray, rot: np.ndarray
+def select_nearby_polylines(
+    centerlines: list[np.ndarray], origin: np.ndarray, rot: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Selects lane centerlines with any point within MAP_RADIUS of `origin`
-    (world frame), keeps the closest MAX_MAP_SEGMENTS, and transforms each
-    into the focal agent's local frame, truncated/padded to
-    MAP_SEGMENT_POINTS with a per-point validity mask.
+    """Selects lane centerlines (world frame) with any point within
+    MAP_RADIUS of `origin` (world frame), keeps the closest
+    MAX_MAP_SEGMENTS, and transforms each into the frame defined by
+    (origin, rot), truncated/padded to MAP_SEGMENT_POINTS with a per-point
+    validity mask.
+
+    Split out from `_nearby_map_polylines` so the same selection logic can
+    run repeatedly against a fixed, already-loaded centerline list -- needed
+    both for train_dynamics.py's unrolled training (recomputing map context
+    at a new origin/rot every virtual step) and for synthetic tracks (which
+    have no scenario directory to load from at all).
     """
     candidates = []
-    for centerline in load_lane_centerlines(scenario_dir):
+    for centerline in centerlines:
         min_dist = float(np.linalg.norm(centerline - origin, axis=1).min())
         if min_dist <= MAP_RADIUS:
             candidates.append((min_dist, centerline))
@@ -105,6 +113,12 @@ def _nearby_map_polylines(
         map_polylines[i, :n] = local[:n]
         map_point_mask[i, :n] = True
     return map_polylines, map_point_mask
+
+
+def _nearby_map_polylines(
+    scenario_dir: Path, origin: np.ndarray, rot: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    return select_nearby_polylines(load_lane_centerlines(scenario_dir), origin, rot)
 
 
 class TrajectoryDataset(Dataset):
@@ -191,7 +205,8 @@ class TrajectoryDataset(Dataset):
                 sub_future, range(NUM_OBS, NUM_OBS + NUM_FUTURE), rot, origin, theta
             )
 
-        map_polylines, map_point_mask = _nearby_map_polylines(scenario_dir, origin, rot)
+        lane_centerlines = load_lane_centerlines(scenario_dir)
+        map_polylines, map_point_mask = select_nearby_polylines(lane_centerlines, origin, rot)
 
         return Scenario(
             scenario_id=scenario_id,
@@ -206,4 +221,5 @@ class TrajectoryDataset(Dataset):
             neighbor_future_mask=torch.from_numpy(neighbor_future_mask),
             map_polylines=torch.from_numpy(map_polylines),
             map_point_mask=torch.from_numpy(map_point_mask),
+            lane_centerlines=lane_centerlines,
         )

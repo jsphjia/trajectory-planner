@@ -21,6 +21,7 @@ def _dummy_loader(num_batches: int = 3, batch_size: int = 4):
             neighbor_future_mask=torch.zeros(batch_size, 0, NUM_FUTURE, dtype=torch.bool),
             map_polylines=torch.zeros(batch_size, 0, 10, 2),
             map_point_mask=torch.zeros(batch_size, 0, 10, dtype=torch.bool),
+            lane_centerlines=[[] for _ in range(batch_size)],
         )
         for _ in range(num_batches)
     ]

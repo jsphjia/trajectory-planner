@@ -52,6 +52,50 @@ def plausibility_penalty(trajs: torch.Tensor, dt: float = 0.1) -> torch.Tensor:
     return accel_penalty.mean() + lateral_penalty.mean()
 
 
+ROAD_ADHERENCE_TOLERANCE = 3.0  # m -- no penalty within this distance of a lane centerline
+ROAD_ADHERENCE_CAP = 15.0  # m -- penalty saturates beyond this much excess distance
+
+
+def road_adherence_penalty(
+    pred_pos: torch.Tensor, map_polylines: torch.Tensor, map_point_mask: torch.Tensor
+) -> torch.Tensor:
+    """Soft penalty on distance from a predicted position to the nearest
+    valid map point, in whatever local frame `pred_pos`/`map_polylines`
+    share (must be the same frame the map context was computed in).
+
+    Exists because map context alone -- feeding lane geometry as *input* --
+    only teaches a model to correlate typical motion with nearby geometry
+    when the training data actually stays near it; real driving logs never
+    show a car recovering from being off-road, so there's no supervision
+    signal that rewards steering back once compounding rollout error pushes
+    an agent off-course. This penalty puts that incentive directly in the
+    training objective instead of hoping it emerges from imitation.
+
+    Deliberately linear-and-capped past the tolerance, not squared and
+    unbounded like plausibility_penalty's kinematic bounds: early in
+    training (or given a badly out-of-distribution rollout state), the
+    model can be arbitrarily far from any lane, and an unbounded quadratic
+    term on top of an already-unstable map-conditioned model risks
+    dominating the loss and destabilizing training rather than gently
+    nudging it (the map-input branch alone was already shown, in this
+    project's own experiments, to make unrolled training measurably less
+    stable than without it).
+
+    pred_pos: (B, 2). map_polylines: (B, M, P, 2). map_point_mask: (B, M, P) bool.
+    """
+    b, m, _, _ = map_polylines.shape
+    if m == 0:
+        return pred_pos.new_zeros(())
+    dists = torch.linalg.norm(pred_pos.view(b, 1, 1, 2) - map_polylines, dim=-1)  # (B, M, P)
+    dists = dists.masked_fill(~map_point_mask, float("inf"))
+    min_dist = dists.reshape(b, -1).min(dim=-1).values  # (B,)
+    valid = torch.isfinite(min_dist)
+    if not valid.any():
+        return pred_pos.new_zeros(())
+    excess = torch.clamp(min_dist[valid] - ROAD_ADHERENCE_TOLERANCE, min=0.0, max=ROAD_ADHERENCE_CAP)
+    return excess.mean()
+
+
 def multimodal_loss(
     model: torch.nn.Module,
     batch: Batch,

@@ -4,6 +4,7 @@ and map-segment dimensions to the batch max.
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 from trajectory_planner.data.dataset import Scenario
@@ -23,6 +24,7 @@ class Batch:
     neighbor_future_mask: torch.Tensor  # (B, max_N, NUM_FUTURE) bool
     map_polylines: torch.Tensor  # (B, max_M, MAP_SEGMENT_POINTS, 2)
     map_point_mask: torch.Tensor  # (B, max_M, MAP_SEGMENT_POINTS) bool
+    lane_centerlines: list[list[np.ndarray]]  # per-sample full scenario map, world frame -- not a tensor, never moved to device
 
     def to(self, device: torch.device) -> "Batch":
         return Batch(
@@ -38,6 +40,7 @@ class Batch:
             neighbor_future_mask=self.neighbor_future_mask.to(device),
             map_polylines=self.map_polylines.to(device),
             map_point_mask=self.map_point_mask.to(device),
+            lane_centerlines=self.lane_centerlines,
         )
 
 
@@ -81,4 +84,5 @@ def collate_scenarios(samples: list[Scenario]) -> Batch:
         neighbor_future_mask=neighbor_future_mask,
         map_polylines=map_polylines,
         map_point_mask=map_point_mask,
+        lane_centerlines=[s.lane_centerlines for s in samples],
     )

@@ -20,15 +20,50 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from trajectory_planner.data.collate import Batch, collate_scenarios
-from trajectory_planner.data.dataset import TrajectoryDataset
+from trajectory_planner.data.dataset import TrajectoryDataset, _rotation_matrix, select_nearby_polylines
 from trajectory_planner.geometry import recenter_window, uncenter_point
+from trajectory_planner.losses import road_adherence_penalty
 from trajectory_planner.models.dynamics import DynamicsModel, decode_heading
 from trajectory_planner.train import get_device, load_config
+
+
+def _step_map_context(
+    world_origin: torch.Tensor,  # (B, 2)
+    world_theta: torch.Tensor,  # (B,)
+    lane_centerlines: list[list[np.ndarray]],
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Recomputes nearby map polylines for every batch item at a new
+    world-frame origin/heading. Map selection is a per-scenario numpy
+    operation (variable-length candidate lists, distance filtering) that
+    doesn't batch on GPU, so this loops in Python -- called once per unroll
+    step, not once per dataset item, since the origin/heading the model is
+    "standing at" changes every virtual step of the rollout.
+    """
+    origin_np = world_origin.detach().cpu().numpy()
+    theta_np = world_theta.detach().cpu().numpy()
+
+    per_item = [
+        select_nearby_polylines(lane_centerlines[i], origin_np[i], _rotation_matrix(float(theta_np[i])))
+        for i in range(len(lane_centerlines))
+    ]
+    max_m = max((p.shape[0] for p, _ in per_item), default=0)
+    points = per_item[0][0].shape[1]
+
+    map_polylines = np.zeros((len(per_item), max_m, points, 2), dtype=np.float32)
+    map_point_mask = np.zeros((len(per_item), max_m, points), dtype=bool)
+    for i, (p, m) in enumerate(per_item):
+        if p.shape[0] > 0:
+            map_polylines[i, : p.shape[0]] = p
+            map_point_mask[i, : p.shape[0]] = m
+
+    return torch.from_numpy(map_polylines).to(device), torch.from_numpy(map_point_mask).to(device)
 
 
 def build_dataloaders(cfg: dict[str, Any]) -> tuple[DataLoader, DataLoader]:
@@ -45,7 +80,9 @@ def build_dataloaders(cfg: dict[str, Any]) -> tuple[DataLoader, DataLoader]:
     return train_loader, val_loader
 
 
-def unrolled_rollout_loss(model: DynamicsModel, batch: Batch, horizon: int) -> torch.Tensor:
+def unrolled_rollout_loss(
+    model: DynamicsModel, batch: Batch, horizon: int, road_adherence_weight: float = 0.0
+) -> torch.Tensor:
     window = batch.past  # (B, NUM_OBS, 5), focal's original local frame
     neighbor_past = batch.neighbor_past  # (B, N, NUM_OBS, 5)
     neighbor_future = batch.neighbor_future  # (B, N, NUM_FUTURE, 5)
@@ -76,7 +113,25 @@ def unrolled_rollout_loss(model: DynamicsModel, batch: Batch, horizon: int) -> t
         else:
             nb_current = nb_window
 
-        pred = model(window_current, nb_current, nb_mask)  # (B, 6)
+        if getattr(model, "use_map", False):
+            # origin_h/theta_h are in the dataset's original local frame (the
+            # frame batch.past/future_full are already expressed in); compose
+            # back through batch.origin/theta to get the world-frame point
+            # map data is stored in.
+            origin_point = torch.cat(
+                [origin_h, torch.zeros_like(origin_h), theta_h.unsqueeze(-1)], dim=-1
+            )
+            world_point = uncenter_point(origin_point, batch.origin, batch.theta)
+            map_polylines, map_point_mask = _step_map_context(
+                world_point[:, :2], world_point[:, 4], batch.lane_centerlines, window.device
+            )
+            pred = model(window_current, nb_current, nb_mask, map_polylines, map_point_mask)  # (B, 6)
+            if road_adherence_weight > 0:
+                total_loss = total_loss + road_adherence_weight * road_adherence_penalty(
+                    pred[:, :2], map_polylines, map_point_mask
+                )
+        else:
+            pred = model(window_current, nb_current, nb_mask)  # (B, 6)
 
         target_current = recenter_window(
             future_full[:, h : h + 1, :], origin_h, theta_h
@@ -104,6 +159,7 @@ def run_epoch(
     optimizer: torch.optim.Optimizer | None = None,
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
     grad_clip: float | None = None,
+    road_adherence_weight: float = 0.0,
 ) -> float:
     is_train = optimizer is not None
     model.train(is_train)
@@ -112,7 +168,7 @@ def run_epoch(
     for batch in loader:
         batch: Batch = batch.to(device)
         with torch.set_grad_enabled(is_train):
-            loss = unrolled_rollout_loss(model, batch, horizon)
+            loss = unrolled_rollout_loss(model, batch, horizon, road_adherence_weight)
         if is_train:
             optimizer.zero_grad()
             loss.backward()
@@ -143,6 +199,7 @@ def train(cfg: dict[str, Any]) -> DynamicsModel:
     optimizer = torch.optim.Adam(model.parameters(), lr=t["lr"])
     grad_clip = t.get("grad_clip")
     horizon = t["horizon"]
+    road_adherence_weight = t.get("road_adherence_weight", 0.0)
 
     scheduler = None
     if t.get("lr_schedule") == "one_cycle":
@@ -153,9 +210,9 @@ def train(cfg: dict[str, Any]) -> DynamicsModel:
 
     for epoch in range(t["epochs"]):
         train_loss = run_epoch(
-            model, train_loader, device, horizon, optimizer, scheduler, grad_clip
+            model, train_loader, device, horizon, optimizer, scheduler, grad_clip, road_adherence_weight
         )
-        val_loss = run_epoch(model, val_loader, device, horizon)
+        val_loss = run_epoch(model, val_loader, device, horizon, road_adherence_weight=road_adherence_weight)
         print(f"epoch {epoch + 1}/{t['epochs']} train_loss={train_loss:.4f} val_loss={val_loss:.4f}")
 
     ckpt_dir = Path(t["checkpoint_dir"])

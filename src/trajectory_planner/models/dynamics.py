@@ -30,14 +30,28 @@ class DynamicsModel(nn.Module):
         num_layers: int = 2,
         max_len: int = 50,
         dropout: float = 0.1,
+        use_map: bool = False,
+        map_input_dim: int = 2,
+        map_segment_points: int = 10,
     ):
         super().__init__()
+        self.use_map = use_map
         self.temporal_encoder = TemporalEncoder(
             input_dim, d_model, nhead, num_layers, max_len, dropout=dropout
         )
         self.neighbor_attn = nn.MultiheadAttention(d_model, nhead, batch_first=True)
         self.empty_neighbor_embedding = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
-        self.combine = nn.Sequential(nn.Linear(2 * d_model, d_model), nn.ReLU())
+
+        num_context_parts = 2
+        if use_map:
+            self.map_encoder = TemporalEncoder(
+                map_input_dim, d_model, nhead, num_layers, map_segment_points, dropout=dropout
+            )
+            self.map_attn = nn.MultiheadAttention(d_model, nhead, batch_first=True)
+            self.empty_map_embedding = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
+            num_context_parts = 3
+
+        self.combine = nn.Sequential(nn.Linear(num_context_parts * d_model, d_model), nn.ReLU())
 
         # output: x, y, vx, vy, sin(heading), cos(heading)
         self.head = nn.Sequential(
@@ -46,22 +60,46 @@ class DynamicsModel(nn.Module):
             nn.Linear(d_model, 6),
         )
 
+    @staticmethod
+    def _cross_attend(
+        query: torch.Tensor,
+        summaries: torch.Tensor,
+        exists_mask: torch.Tensor,
+        empty_embedding: torch.Tensor,
+        attn: nn.MultiheadAttention,
+    ) -> torch.Tensor:
+        """Same pattern as MultiModalTransformer._cross_attend: `empty_embedding`
+        is a learnable fallback key/value so a scene with zero valid entries
+        still has a valid attention target."""
+        b = query.shape[0]
+        empty_tok = empty_embedding.expand(b, 1, -1)
+        keys = torch.cat([empty_tok, summaries], dim=1)
+        empty_mask = torch.zeros(b, 1, dtype=torch.bool, device=query.device)
+        key_padding_mask = torch.cat([empty_mask, ~exists_mask], dim=1)
+        attn_out, _ = attn(query, keys, keys, key_padding_mask=key_padding_mask)
+        return attn_out.squeeze(1)
+
     def forward(
         self,
         past: torch.Tensor,
         neighbor_past: torch.Tensor,
         neighbor_mask: torch.Tensor,
+        map_polylines: torch.Tensor | None = None,
+        map_point_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         past: (B, T, input_dim) -- focal agent's window, always fully valid.
         neighbor_past: (B, N, T, input_dim)
         neighbor_mask: (B, N, T) bool, True = valid timestep.
+        map_polylines: (B, M, P, 2), map_point_mask: (B, M, P) bool -- only
+        used when `use_map=True`; ignored (may be None) otherwise.
 
         Returns (B, 6): x, y, vx, vy, sin(heading), cos(heading) for the next step.
         """
         b, n = neighbor_past.shape[0], neighbor_past.shape[1]
 
         focal_summary = self.temporal_encoder(past)
+        query = focal_summary.unsqueeze(1)
 
         neighbor_exists = neighbor_mask.any(dim=-1)
         if n > 0:
@@ -72,16 +110,29 @@ class DynamicsModel(nn.Module):
         else:
             neighbor_summaries = focal_summary.new_zeros(b, 0, focal_summary.shape[-1])
 
-        empty_tok = self.empty_neighbor_embedding.expand(b, 1, -1)
-        keys = torch.cat([empty_tok, neighbor_summaries], dim=1)
-        empty_mask = torch.zeros(b, 1, dtype=torch.bool, device=past.device)
-        key_padding_mask = torch.cat([empty_mask, ~neighbor_exists], dim=1)
+        neighbor_ctx = self._cross_attend(
+            query, neighbor_summaries, neighbor_exists, self.empty_neighbor_embedding, self.neighbor_attn
+        )
 
-        query = focal_summary.unsqueeze(1)
-        attn_out, _ = self.neighbor_attn(query, keys, keys, key_padding_mask=key_padding_mask)
-        attn_out = attn_out.squeeze(1)
+        parts = [focal_summary, neighbor_ctx]
 
-        context = self.combine(torch.cat([focal_summary, attn_out], dim=-1))
+        if self.use_map:
+            m = map_polylines.shape[1]
+            map_exists = map_point_mask.any(dim=-1)
+            if m > 0:
+                flat_map = map_polylines.reshape(b * m, *map_polylines.shape[2:])
+                flat_map_mask = map_point_mask.reshape(b * m, map_point_mask.shape[-1])
+                map_summaries = self.map_encoder(flat_map, flat_map_mask)
+                map_summaries = map_summaries.reshape(b, m, -1)
+            else:
+                map_summaries = focal_summary.new_zeros(b, 0, focal_summary.shape[-1])
+
+            map_ctx = self._cross_attend(
+                query, map_summaries, map_exists, self.empty_map_embedding, self.map_attn
+            )
+            parts.append(map_ctx)
+
+        context = self.combine(torch.cat(parts, dim=-1))
         return self.head(context)
 
 

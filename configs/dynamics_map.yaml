@@ -1,0 +1,27 @@
+model:
+  name: dynamics
+  input_dim: 5
+  d_model: 64
+  nhead: 4
+  num_layers: 2
+  max_len: 50
+  dropout: 0.1
+  use_map: true
+  map_input_dim: 2
+  map_segment_points: 10
+
+data:
+  train_dir: data/train
+  val_dir: data/val
+  max_neighbors: 20
+
+train:
+  batch_size: 32
+  epochs: 50
+  lr: 0.0005
+  seed: 0
+  horizon: 20
+  grad_clip: 0.5
+  lr_schedule: one_cycle
+  road_adherence_weight: 0.1
+  checkpoint_dir: checkpoints/dynamics_map

@@ -8,8 +8,11 @@ from trajectory_planner.data.dataset import NUM_FUTURE, NUM_OBS, TrajectoryDatas
 from trajectory_planner.losses import (
     MAX_ACCEL,
     MAX_LATERAL_ACCEL,
+    ROAD_ADHERENCE_CAP,
+    ROAD_ADHERENCE_TOLERANCE,
     multimodal_loss,
     plausibility_penalty,
+    road_adherence_penalty,
 )
 
 DATA_DIR = Path(__file__).parent.parent / "data" / "val"
@@ -81,6 +84,58 @@ def test_bounds_are_named_and_symmetric_reasonable_values():
     assert MAX_LATERAL_ACCEL > 0
 
 
+def test_road_adherence_zero_when_on_the_lane():
+    pred_pos = torch.tensor([[5.0, 0.0]])  # sits exactly on a map point
+    map_polylines = torch.zeros(1, 1, 10, 2)
+    map_polylines[0, 0, 3] = torch.tensor([5.0, 0.0])
+    map_point_mask = torch.zeros(1, 1, 10, dtype=torch.bool)
+    map_point_mask[0, 0, :5] = True
+
+    penalty = road_adherence_penalty(pred_pos, map_polylines, map_point_mask)
+    assert penalty.item() == 0.0
+
+
+def test_road_adherence_penalizes_distance_beyond_tolerance():
+    pred_pos = torch.tensor([[0.0, 0.0]])
+    map_polylines = torch.zeros(1, 1, 10, 2)
+    map_polylines[0, 0, 0] = torch.tensor([20.0, 0.0])  # nearest lane point is 20m away
+    map_point_mask = torch.zeros(1, 1, 10, dtype=torch.bool)
+    map_point_mask[0, 0, 0] = True
+
+    penalty = road_adherence_penalty(pred_pos, map_polylines, map_point_mask)
+    expected = min(20.0 - ROAD_ADHERENCE_TOLERANCE, ROAD_ADHERENCE_CAP)
+    assert penalty.item() == pytest.approx(expected, abs=1e-4)
+
+
+def test_road_adherence_caps_at_extreme_distance():
+    pred_pos = torch.tensor([[0.0, 0.0]])
+    map_polylines = torch.zeros(1, 1, 10, 2)
+    map_polylines[0, 0, 0] = torch.tensor([500.0, 0.0])  # way off the map
+    map_point_mask = torch.zeros(1, 1, 10, dtype=torch.bool)
+    map_point_mask[0, 0, 0] = True
+
+    penalty = road_adherence_penalty(pred_pos, map_polylines, map_point_mask)
+    assert penalty.item() == pytest.approx(ROAD_ADHERENCE_CAP, abs=1e-4)
+
+
+def test_road_adherence_handles_zero_map_segments():
+    pred_pos = torch.tensor([[0.0, 0.0], [1.0, 1.0]])
+    map_polylines = torch.zeros(2, 0, 10, 2)
+    map_point_mask = torch.zeros(2, 0, 10, dtype=torch.bool)
+
+    penalty = road_adherence_penalty(pred_pos, map_polylines, map_point_mask)
+    assert penalty.item() == 0.0
+
+
+def test_road_adherence_handles_all_masked_points():
+    pred_pos = torch.tensor([[0.0, 0.0]])
+    map_polylines = torch.randn(1, 1, 10, 2)
+    map_point_mask = torch.zeros(1, 1, 10, dtype=torch.bool)  # no valid points at all
+
+    penalty = road_adherence_penalty(pred_pos, map_polylines, map_point_mask)
+    assert penalty.item() == 0.0
+
+
 @pytest.mark.skipif(not DATA_DIR.exists(), reason="requires downloaded scenarios in data/val")
 def test_ground_truth_trajectories_penalized_far_less_than_a_broken_trajectory():
     """The bounds should reflect real driving, not be arbitrarily strict.
@@ -117,6 +172,7 @@ def _dummy_batch(future: torch.Tensor) -> Batch:
         neighbor_future_mask=torch.zeros(b, 0, NUM_FUTURE, dtype=torch.bool),
         map_polylines=torch.zeros(b, 0, 10, 2),
         map_point_mask=torch.zeros(b, 0, 10, dtype=torch.bool),
+        lane_centerlines=[[] for _ in range(b)],
     )
 
 

@@ -107,6 +107,7 @@ def _dummy_batch(b: int, n: int, m: int = 0) -> Batch:
         neighbor_future_mask=torch.ones(b, n, NUM_FUTURE, dtype=torch.bool),
         map_polylines=torch.randn(b, m, 10, 2),
         map_point_mask=torch.ones(b, m, 10, dtype=torch.bool),
+        lane_centerlines=[[] for _ in range(b)],
     )
 
 

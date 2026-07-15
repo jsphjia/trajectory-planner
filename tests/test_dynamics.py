@@ -34,6 +34,39 @@ def test_handles_zero_neighbors():
     assert not torch.isnan(out).any()
 
 
+def test_use_map_output_shape_and_no_nans():
+    torch.manual_seed(0)
+    model = DynamicsModel(
+        input_dim=5, d_model=16, nhead=2, num_layers=1, max_len=NUM_OBS, use_map=True
+    ).eval()
+    b, n, m = 3, 4, 2
+    past = torch.randn(b, NUM_OBS, 5)
+    neighbor_past = torch.randn(b, n, NUM_OBS, 5)
+    neighbor_mask = torch.ones(b, n, NUM_OBS, dtype=torch.bool)
+    map_polylines = torch.randn(b, m, 10, 2)
+    map_point_mask = torch.ones(b, m, 10, dtype=torch.bool)
+
+    out = model(past, neighbor_past, neighbor_mask, map_polylines, map_point_mask)
+    assert out.shape == (b, 6)
+    assert not torch.isnan(out).any()
+
+
+def test_use_map_handles_zero_map_segments():
+    torch.manual_seed(0)
+    model = DynamicsModel(
+        input_dim=5, d_model=16, nhead=2, num_layers=1, max_len=NUM_OBS, use_map=True
+    ).eval()
+    past = torch.randn(2, NUM_OBS, 5)
+    neighbor_past = torch.zeros(2, 0, NUM_OBS, 5)
+    neighbor_mask = torch.zeros(2, 0, NUM_OBS, dtype=torch.bool)
+    map_polylines = torch.zeros(2, 0, 10, 2)
+    map_point_mask = torch.zeros(2, 0, 10, dtype=torch.bool)
+
+    out = model(past, neighbor_past, neighbor_mask, map_polylines, map_point_mask)
+    assert out.shape == (2, 6)
+    assert not torch.isnan(out).any()
+
+
 def test_decode_heading_recovers_known_angle():
     theta = torch.tensor([0.0, torch.pi / 2, -torch.pi / 4])
     fake_out = torch.zeros(3, 6)
@@ -57,6 +90,7 @@ def _dummy_batch(b: int, n: int) -> Batch:
         neighbor_future_mask=torch.ones(b, n, NUM_FUTURE, dtype=torch.bool),
         map_polylines=torch.zeros(b, 0, 10, 2),
         map_point_mask=torch.zeros(b, 0, 10, dtype=torch.bool),
+        lane_centerlines=[[] for _ in range(b)],
     )
 
 
