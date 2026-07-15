@@ -41,6 +41,7 @@ from trajectory_planner.data.dataset import (
     NUM_OBS,
     _rotation_matrix,
     _wrap_angle,
+    select_nearby_polylines,
 )
 from trajectory_planner.data.map import load_lane_centerlines
 from trajectory_planner.models.dynamics import DynamicsModel, decode_heading
@@ -192,12 +193,20 @@ def rollout(
     past_by_agent: dict[str, np.ndarray],
     num_steps: int = 60,
     max_neighbors: int = 20,
+    lane_centerlines: list[np.ndarray] | None = None,
 ) -> dict[str, np.ndarray]:
     """Runs the closed-loop simulation for `num_steps`, returning each cast
     agent's full world-frame history: (NUM_OBS + num_steps, 5).
+
+    `lane_centerlines` (world frame) is only used when `model.use_map` is
+    True -- each agent's nearby subset is recomputed fresh at every step from
+    its current (moving) position/heading, same idea as train_dynamics.py's
+    per-unroll-step map context, just already in world frame here since this
+    module doesn't use the dataset's ego-local-frame convention.
     """
     window_by_agent = {tid: past_by_agent[tid].copy() for tid in cast}
     full_history = {tid: [row.copy() for row in past_by_agent[tid]] for tid in cast}
+    use_map = getattr(model, "use_map", False) and lane_centerlines is not None
 
     for _ in range(num_steps):
         new_steps = {}
@@ -205,7 +214,15 @@ def rollout(
             past, neighbor_past, neighbor_mask, origin, theta, rot = build_agent_input(
                 agent_id, window_by_agent, cast, max_neighbors
             )
-            pred = model(past.to(device), neighbor_past.to(device), neighbor_mask.to(device))
+            if use_map:
+                map_polylines_np, map_mask_np = select_nearby_polylines(lane_centerlines, origin, rot)
+                map_polylines = torch.from_numpy(map_polylines_np).unsqueeze(0).to(device)
+                map_mask = torch.from_numpy(map_mask_np).unsqueeze(0).to(device)
+                pred = model(
+                    past.to(device), neighbor_past.to(device), neighbor_mask.to(device), map_polylines, map_mask
+                )
+            else:
+                pred = model(past.to(device), neighbor_past.to(device), neighbor_mask.to(device))
 
             if isinstance(model, DynamicsModel):
                 # Predicts position, velocity, and heading directly -- no
@@ -398,11 +415,19 @@ def main() -> None:
     model.load_state_dict(ckpt["model_state"])
     model.eval()
 
+    map_data = load_map(scenario_dir)
     world_history = rollout(
-        model, device, cast, past_by_agent, num_steps=args.num_steps, max_neighbors=args.max_neighbors
+        model,
+        device,
+        cast,
+        past_by_agent,
+        num_steps=args.num_steps,
+        max_neighbors=args.max_neighbors,
+        lane_centerlines=map_data["lane_centerlines"],
     )
     gt_for_cast = {tid: future_by_agent[tid] for tid in cast if tid in future_by_agent}
-    map_data = None if args.no_map else load_map(scenario_dir)
+    if args.no_map:
+        map_data = None
 
     if args.out_path is not None:
         animate_simulation(world_history, gt_for_cast, focal_id, args.out_path, fps=args.fps, map_data=map_data)
